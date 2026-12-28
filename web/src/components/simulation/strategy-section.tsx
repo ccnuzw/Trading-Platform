@@ -195,7 +195,13 @@ function StrategyRow({
       </div>
 
       {reason !== null && (
-        <p className="text-[0.72rem] leading-relaxed text-muted-foreground">未参与：{reason}</p>
+        <p
+          className="text-[0.72rem] leading-relaxed text-foreground"
+          role={strategy.selected ? "status" : undefined}
+        >
+          {strategy.selected ? "当前不可算：" : "未参与："}
+          {reason}
+        </p>
       )}
     </li>
   );

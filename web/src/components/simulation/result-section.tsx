@@ -14,8 +14,9 @@ import {
   baselineDeltaText,
   describeRunFreshness,
   entryStatusLabel,
-  failureText,
   formatAmount,
+  issueText,
+  runRevisionText,
   type RunFreshness,
   type SimulationRunRecord,
 } from "@/lib/simulation";
@@ -88,14 +89,25 @@ function ValidRow({
 function InvalidRow({ entry, name }: { entry: SimulationStrategyEntry; name: string }) {
   const tone = entry.status === "constraint_violation" ? "warning" : "danger";
   return (
-    <li className="flex flex-col gap-1 rounded-lg border border-dashed border-border px-2.5 py-2">
+    <li className="flex flex-col gap-1.5 rounded-lg border border-dashed border-border px-2.5 py-2">
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
         <span className="min-w-0 text-[0.8rem] font-medium">{name}</span>
         <StatusChip label={entryStatusLabel(entry.status)} tone={tone} />
       </span>
-      <span className="text-[0.72rem] leading-relaxed text-muted-foreground">
-        {failureText(entry) || "未给出原因"}
-      </span>
+      {entry.issues.length > 0 ? (
+        <ul
+          className="flex list-disc flex-col gap-0.5 pl-4 text-[0.72rem] leading-relaxed text-foreground"
+          aria-label={`${name} 失败原因`}
+        >
+          {entry.issues.map((issue, index) => (
+            <li key={`${issue.reason}-${issue.field}-${issue.date ?? ""}-${index}`}>
+              {issueText(issue)}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span className="text-[0.72rem] leading-relaxed text-muted-foreground">未给出原因</span>
+      )}
     </li>
   );
 }
@@ -148,10 +160,12 @@ export function ResultSection({
         {outcome !== null && record !== null && (
           <div className="flex flex-wrap items-center gap-1.5 text-[0.72rem] text-muted-foreground">
             <StatusChip
-              label={freshness === "current" ? "对应当前草稿" : "上一版本"}
+              label={freshness === "current" ? "结果已同步" : "结果已过期"}
               tone={freshness === "current" ? "success" : "warning"}
             />
-            <span className="tabular-nums">草稿版本 {record.draftRevision}</span>
+            <span className="tabular-nums">
+              {runRevisionText(record.draftRevision, draftRevision)}
+            </span>
             <span aria-hidden>·</span>
             <span title={outcome.runId}>运行 {outcome.runId.slice(0, 12) || "—"}</span>
             <span aria-hidden>·</span>
@@ -165,7 +179,8 @@ export function ResultSection({
         {freshness === "stale" && (
           <div className="flex flex-col items-start gap-2 rounded-lg bg-status-warning/10 px-3 py-2">
             <p className="text-[0.78rem]">
-              这份结果对应草稿版本 {record?.draftRevision}，当前草稿已修改。
+              结果来自草稿 v{record?.draftRevision}，当前草稿是 v{draftRevision}
+              ；当前结果已过期，修改后的输入尚未计算。
             </p>
             <Button size="xs" variant="outline" disabled={!canRun} onClick={onRun}>
               重新运行

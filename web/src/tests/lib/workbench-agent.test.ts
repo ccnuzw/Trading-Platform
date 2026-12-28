@@ -5,6 +5,8 @@ import {
   appendWorkbenchAgentRun,
   applyWorkbenchAgentError,
   applyWorkbenchAgentResponse,
+  describeWorkbenchAgentBinding,
+  retainCompletedWorkbenchAgentHistory,
   selectLatestWorkbenchAgentResponse,
   selectLatestWorkbenchAgentResponseRecord,
   selectLatestWorkbenchAgentRun,
@@ -55,5 +57,73 @@ describe("工作台 Agent 请求状态", () => {
       draftRevision: 7,
       selectedRunId: "run-7",
     });
+  });
+
+  it("草稿编辑后把旧答复明确判为过期，但保留其原始来源", () => {
+    let records = appendWorkbenchAgentRun([], 1, "解释结果", 7, "run-7", 3);
+    records = applyWorkbenchAgentResponse(records, 1, response("解释"), 3);
+    const record = selectLatestWorkbenchAgentResponseRecord(records);
+    expect(record).not.toBeNull();
+    expect(describeWorkbenchAgentBinding(record!, 8, 3)).toBe("stale_draft");
+    expect(record).toMatchObject({ draftRevision: 7, selectedRunId: "run-7", caseEpoch: 3 });
+  });
+
+  it("新案例开始后把旧案例答复判为上一案例", () => {
+    let records = appendWorkbenchAgentRun([], 1, "旧案例问题", 4, null, 2);
+    records = applyWorkbenchAgentResponse(records, 1, response("旧案例答复"), 2);
+    const record = selectLatestWorkbenchAgentResponseRecord(records);
+    expect(record).not.toBeNull();
+    expect(describeWorkbenchAgentBinding(record!, 1, 3)).toBe("previous_case");
+  });
+
+  it("新案例只用本案例请求驱动当前状态，同时保留上一案例已完成答复", () => {
+    let records = appendWorkbenchAgentRun([], 1, "旧案例问题", 4, null, 2);
+    records = applyWorkbenchAgentResponse(records, 1, response("旧案例答复"), 2);
+    records = appendWorkbenchAgentRun(records, 2, "旧案例未完成问题", 4, null, 2);
+
+    const currentCaseRecords = records.filter((record) => record.caseEpoch === 3);
+    expect(selectLatestWorkbenchAgentRun(currentCaseRecords)).toBeNull();
+    expect(selectLatestWorkbenchAgentResponseRecord(records)?.response?.answer).toBe("旧案例答复");
+  });
+
+  it("上一案例错误不会成为新案例当前错误状态", () => {
+    let records = appendWorkbenchAgentRun([], 1, "旧案例问题", 4, null, 2);
+    records = applyWorkbenchAgentError(records, 1, "旧案例失败", null, 2);
+
+    const currentCaseRecords = records.filter((record) => record.caseEpoch === 3);
+    expect(selectLatestWorkbenchAgentRun(currentCaseRecords)).toBeNull();
+  });
+
+  it("MOCK1 答复在载入 MOCK2 后只作为上一案例历史保留", () => {
+    let records = appendWorkbenchAgentRun([], 1, "MOCK1 问题", 3, null, 1);
+    records = applyWorkbenchAgentResponse(records, 1, response("MOCK1 答复"), 1);
+
+    const history = retainCompletedWorkbenchAgentHistory(records);
+    const record = selectLatestWorkbenchAgentResponseRecord(history);
+
+    expect(record?.response?.answer).toBe("MOCK1 答复");
+    expect(describeWorkbenchAgentBinding(record!, 1, 2)).toBe("previous_case");
+  });
+
+  it("载入新 MOCK 后旧 pending/error 不会把新案例卡住", () => {
+    let records = appendWorkbenchAgentRun([], 1, "已完成", 2, null, 1);
+    records = applyWorkbenchAgentResponse(records, 1, response("历史答复"), 1);
+    records = appendWorkbenchAgentRun(records, 2, "仍在查询", 2, null, 1);
+    records = appendWorkbenchAgentRun(records, 3, "失败查询", 2, null, 1);
+    records = applyWorkbenchAgentError(records, 3, "旧案例失败", null, 1);
+
+    const history = retainCompletedWorkbenchAgentHistory(records);
+    const currentCaseRecords = history.filter((record) => record.caseEpoch === 2);
+
+    expect(selectLatestWorkbenchAgentRun(currentCaseRecords)).toBeNull();
+    expect(history).toHaveLength(1);
+    expect(history[0]?.response?.answer).toBe("历史答复");
+  });
+
+  it("晚于 caseEpoch 的旧案例响应不得写回记录", () => {
+    const pending = appendWorkbenchAgentRun([], 1, "旧案例问题", 4, null, 2);
+    const records = applyWorkbenchAgentResponse(pending, 1, response("迟到答复"), 3);
+    expect(records[0]?.status).toBe("pending");
+    expect(records[0]?.response).toBeNull();
   });
 });

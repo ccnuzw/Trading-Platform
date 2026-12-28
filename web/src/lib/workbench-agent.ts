@@ -6,9 +6,11 @@ export interface WorkbenchAgentRunRecord {
   seq: number;
   /** 用户问题。 */
   question: string;
+  /** 请求所属案例代次。 */
+  caseEpoch: number;
   /** 请求绑定的草稿修订号。 */
   draftRevision: number;
-  /** 请求选择的运行标识。 */
+  /** 请求选择的运行标识；为空表示只基于草稿快照。 */
   selectedRunId: string | null;
   /** 请求状态。 */
   status: "pending" | "ok" | "error";
@@ -31,10 +33,20 @@ export function appendWorkbenchAgentRun(
   question: string,
   draftRevision = 0,
   selectedRunId: string | null = null,
+  caseEpoch = 1,
 ): WorkbenchAgentRunRecord[] {
   return [
     ...records,
-    { seq, question, draftRevision, selectedRunId, status: "pending", response: null, error: null },
+    {
+      seq,
+      question,
+      caseEpoch,
+      draftRevision,
+      selectedRunId,
+      status: "pending",
+      response: null,
+      error: null,
+    },
   ];
 }
 
@@ -49,9 +61,12 @@ export function applyWorkbenchAgentResponse(
   records: WorkbenchAgentRunRecord[],
   seq: number,
   response: WorkbenchAgentResponse,
+  currentCaseEpoch?: number,
 ): WorkbenchAgentRunRecord[] {
   return records.map((record) =>
-    record.seq === seq ? { ...record, status: "ok", response, error: null } : record,
+    record.seq === seq && (currentCaseEpoch === undefined || record.caseEpoch === currentCaseEpoch)
+      ? { ...record, status: "ok", response, error: null }
+      : record,
   );
 }
 
@@ -67,9 +82,12 @@ export function applyWorkbenchAgentError(
   seq: number,
   error: string,
   response: WorkbenchAgentResponse | null = null,
+  currentCaseEpoch?: number,
 ): WorkbenchAgentRunRecord[] {
   return records.map((record) =>
-    record.seq === seq ? { ...record, status: "error", error, response } : record,
+    record.seq === seq && (currentCaseEpoch === undefined || record.caseEpoch === currentCaseEpoch)
+      ? { ...record, status: "error", error, response }
+      : record,
   );
 }
 
@@ -98,6 +116,13 @@ export function selectLatestWorkbenchAgentResponse(
   return selectLatestWorkbenchAgentResponseRecord(records)?.response ?? null;
 }
 
+/** 开始新案例时仅保留已完成成功答复作为上一案例历史。 */
+export function retainCompletedWorkbenchAgentHistory(
+  records: WorkbenchAgentRunRecord[],
+): WorkbenchAgentRunRecord[] {
+  return records.filter((record) => record.status === "ok" && record.response !== null);
+}
+
 /** 取最近成功的 Agent 答复及其输入版本关联。 */
 export function selectLatestWorkbenchAgentResponseRecord(
   records: WorkbenchAgentRunRecord[],
@@ -111,4 +136,22 @@ export function selectLatestWorkbenchAgentResponseRecord(
     }
   }
   return latest;
+}
+
+/** Agent 答复与当前工作台上下文的关系。 */
+export type WorkbenchAgentBindingState = "current" | "stale_draft" | "previous_case";
+
+/** 判断一条 Agent 答复是否仍属于当前案例与草稿。 */
+export function describeWorkbenchAgentBinding(
+  record: WorkbenchAgentRunRecord,
+  currentDraftRevision: number,
+  currentCaseEpoch: number,
+): WorkbenchAgentBindingState {
+  if (record.caseEpoch !== currentCaseEpoch) {
+    return "previous_case";
+  }
+  if (record.draftRevision !== currentDraftRevision) {
+    return "stale_draft";
+  }
+  return "current";
 }

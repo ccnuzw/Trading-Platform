@@ -64,6 +64,37 @@ describe("askWorkbenchAgent", () => {
     expect(result.tools[0]?.runId).toBeUndefined();
   });
 
+  it("maps conflict tool failures without dropping the backend error message", async () => {
+    http.post = (async () => ({
+      data: {
+        code: 0,
+        msg: "ok",
+        data: {
+          tools: [
+            {
+              name: "run_simulation",
+              status: "error",
+              error: "草稿版本冲突，请刷新后重试",
+              error_type: "conflict",
+              duration_ms: 4,
+            },
+          ],
+        },
+      },
+    })) as typeof http.post;
+    const result = await askWorkbenchAgent(
+      "重新计算",
+      assembleRunInput(cornSampleDraft(), 1).input,
+      1,
+      null,
+    );
+    expect(result.tools[0]).toMatchObject({
+      status: "error",
+      errorType: "conflict",
+      error: "草稿版本冲突，请刷新后重试",
+    });
+  });
+
   it("preserves structured tools attached to a failed HTTP response", async () => {
     http.post = (async () => {
       throw new ApiError(30004, "模型供应商响应超时", 503, "request-1", {

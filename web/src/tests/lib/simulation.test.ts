@@ -13,6 +13,7 @@ import {
   assembleRunInput,
   baselineDeltaText,
   buildReplayInput,
+  createFreshSimulationCase,
   describeRunFreshness,
   failureText,
   findStrategyByAction,
@@ -22,6 +23,7 @@ import {
   missingSpotPrices,
   parseTierInput,
   participationReason,
+  runRevisionText,
   selectLatestRun,
   selectResultRun,
   summarizeSwitchPoint,
@@ -441,6 +443,49 @@ describe("失败原因与对照差文案", () => {
       "采购批次日期超出起始日至交付截止日（strategy.purchase_batches · 2027-05-01）",
     );
     expect(failureText({ ...invalid, status: "valid", issues: [] })).toBe("");
+
+    const missing = {
+      ...invalid,
+      status: "missing_or_invalid_input" as const,
+      issues: [
+        {
+          reason: "missing_price",
+          field: "scenario.future_spot_prices",
+          date: "2031-03-15",
+          strategyId: "C",
+          scenarioId: "rise",
+          message: "缺少 2031-03-15 的采购参考价",
+        },
+      ],
+    };
+    expect(failureText(missing)).toBe(
+      "缺少 2031-03-15 的采购参考价（scenario.future_spot_prices · 2031-03-15）",
+    );
+  });
+});
+
+describe("开始下一案例", () => {
+  it("返回独立的空草稿、空档位并从草稿 v1 开始", () => {
+    const first = createFreshSimulationCase();
+    first.draft.initialState.saleTons = "1000";
+    first.tierInput.purchaseDates = "2031-03-01";
+
+    const next = createFreshSimulationCase();
+    expect(next.draftRevision).toBe(1);
+    expect(next.draft.initialState.saleTons).toBe("");
+    expect(next.draft.scenarios).toEqual([]);
+    expect(next.draft.strategies).toEqual([]);
+    expect(next.draft.baselineStrategyId).toBeNull();
+    expect(next.draft.switchPoint).toBeNull();
+    expect(next.tierInput.purchaseDates).toBe("");
+  });
+});
+
+describe("结果版本提示", () => {
+  it("明确区分尚无结果、当前结果和过期结果", () => {
+    expect(runRevisionText(null, 1)).toBe("当前草稿 v1 · 尚无结果");
+    expect(runRevisionText(4, 4)).toBe("当前草稿 v4 · 结果来自 v4");
+    expect(runRevisionText(4, 5)).toBe("当前草稿 v5 · 结果来自 v4 · 结果已过期");
   });
 });
 
