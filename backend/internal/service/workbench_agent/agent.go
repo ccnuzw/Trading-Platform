@@ -1,0 +1,609 @@
+// Package workbench_agent 为推演工作台提供受限工具编排。
+package workbench_agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/ccnuzw/trading-platform/internal/agent/llm"
+	marketmodel "github.com/ccnuzw/trading-platform/internal/model/market"
+	simmodel "github.com/ccnuzw/trading-platform/internal/model/simulation"
+	"github.com/ccnuzw/trading-platform/internal/pkg/errcode"
+	market "github.com/ccnuzw/trading-platform/internal/service/market"
+	simulation "github.com/ccnuzw/trading-platform/internal/service/simulation"
+)
+
+const (
+	maxToolCalls = 8
+	agentTimeout = 45 * time.Second
+	refLifetime  = 10 * time.Minute
+)
+
+// ModelResolver 返回当前用户已选择且可用的文本模型。
+type ModelResolver interface {
+	// ResolveAgentModel 解析用户的模型偏好，禁止静默切换供应商或模型。
+	ResolveAgentModel(ctx context.Context, userID uint64) (llm.Provider, string, error)
+}
+
+// Request 是一次工作台 Agent 请求；上下文仅在本次请求内有效。
+type Request struct {
+	// UserID 是登录用户标识。
+	UserID uint64 `json:"-"`
+	// RequestID 是 HTTP 请求关联标识。
+	RequestID string `json:"-"`
+	// Question 是用户的问题。
+	Question string `json:"question"`
+	// DraftRevision 是当前草稿版本。
+	DraftRevision int `json:"draft_revision"`
+	// Draft 是工作台当前草稿快照。
+	Draft simmodel.RunRequest `json:"draft"`
+	// SelectedRun 是用户当前选择的运行快照；缺省时不可选择 selected_run。
+	SelectedRun *selectedRunInput `json:"selected_run,omitempty"`
+}
+
+// ToolResult 是一项 Agent 调用工具产生的可展示结构化结果。
+type ToolResult struct {
+	// Name 是服务端注册工具名。
+	Name string `json:"name"`
+	// Status 是成功或失败状态。
+	Status string `json:"status"`
+	// Data 是工具结构化结果。
+	Data json.RawMessage `json:"data,omitempty"`
+	// Error 是安全的用户提示。
+	Error string `json:"error,omitempty"`
+	// ErrorType 是可供界面分支的失败类型。
+	ErrorType string `json:"error_type,omitempty"`
+	// DurationMS 是工具执行耗时。
+	DurationMS int64 `json:"duration_ms"`
+}
+
+// Response 是 Agent 答复与本次执行过的结构化工具结果。
+type Response struct {
+	// Answer 是模型的解释文本，不作为金额或排名数据源。
+	Answer string `json:"answer"`
+	// Model 是实际调用的模型 ID。
+	Model string `json:"model"`
+	// Tools 是本次执行的结构化工具结果。
+	Tools []ToolResult `json:"tools"`
+}
+
+// Service 把模型、行情与推演能力组合为请求内工具。
+type Service struct {
+	models     ModelResolver
+	market     *market.Service
+	simulation *simulation.Service
+	log        *slog.Logger
+	clock      func() time.Time
+}
+
+// NewService 构造工作台 Agent；日志器为空时使用标准结构化日志器。
+func NewService(models ModelResolver, quotes *market.Service, runs *simulation.Service, logger *slog.Logger) *Service {
+	return NewServiceWithClock(models, quotes, runs, logger, time.Now)
+}
+
+// NewServiceWithClock 构造带时钟的工作台 Agent；测试用时钟验证引用有效期边界。
+func NewServiceWithClock(models ModelResolver, quotes *market.Service, runs *simulation.Service, logger *slog.Logger, clock func() time.Time) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if clock == nil {
+		clock = time.Now
+	}
+	return &Service{models: models, market: quotes, simulation: runs, log: logger, clock: clock}
+}
+
+type selectedRunInput struct {
+	RunID    string `json:"run_id"`
+	Snapshot struct {
+		Input       simmodel.RunRequest `json:"input"`
+		RuleVersion string              `json:"rule_version"`
+	} `json:"snapshot"`
+}
+
+type runContext struct {
+	draft     simmodel.RunRequest
+	selected  *simmodel.RunResult
+	base      *simmodel.RunResult
+	quotes    map[string]quoteReference
+	proposals map[string]proposalReference
+	now       func() time.Time
+}
+type quoteReference struct {
+	value     marketmodel.Quote
+	sourceID  string
+	expiresAt time.Time
+}
+type proposalReference struct {
+	value     proposal
+	expiresAt time.Time
+}
+type proposal struct {
+	input     simmodel.RunRequest
+	changes   []string
+	baseRunID string
+}
+
+// Run 运行最多八次服务端工具调用；任何模型文本都不能替代结构化计算结果。
+func (s *Service) Run(ctx context.Context, req Request) (*Response, error) {
+	if err := s.validateRequest(req); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, agentTimeout)
+	defer cancel()
+
+	provider, modelID, state, err := s.prepareRunContext(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return s.runConversation(ctx, req, provider, modelID, state)
+}
+
+func (s *Service) validateRequest(req Request) error {
+	if req.UserID == 0 || strings.TrimSpace(req.Question) == "" {
+		return errcode.ErrBadRequest.WithMsg("请提供问题和登录用户")
+	}
+	if len(req.Question) > 8000 {
+		return errcode.ErrBadRequest.WithMsg("问题不能超过 8000 个字符")
+	}
+	if req.DraftRevision != 0 && req.DraftRevision != req.Draft.DraftRevision {
+		return errcode.ErrConflict.WithMsg("工作台草稿版本与 Agent 请求版本不一致，请刷新后重试")
+	}
+	if s.models == nil {
+		return errcode.ErrDependencyUnavailable
+	}
+	return nil
+}
+
+func (s *Service) prepareRunContext(ctx context.Context, req Request) (llm.Provider, string, *runContext, error) {
+	provider, modelID, err := s.models.ResolveAgentModel(ctx, req.UserID)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if provider == nil || modelID == "" {
+		return nil, "", nil, errcode.ErrLLMBadResponse
+	}
+	state := &runContext{draft: cloneRunRequest(req.Draft), quotes: map[string]quoteReference{}, proposals: map[string]proposalReference{}, now: s.clock}
+	if req.SelectedRun == nil {
+		return provider, modelID, state, nil
+	}
+	selected, err := selectedRun(req.SelectedRun)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	state.selected = selected
+	state.base = selected
+	return provider, modelID, state, nil
+}
+
+func selectedRun(input *selectedRunInput) (*simmodel.RunResult, error) {
+	selectedInput := cloneRunRequest(input.Snapshot.Input)
+	selectedRuleVersion := input.Snapshot.RuleVersion
+	if selectedRuleVersion == "" || (selectedInput.RuleVersion != "" && selectedInput.RuleVersion != selectedRuleVersion) {
+		return nil, errcode.ErrBadRequest.WithMsg("已选运行规则版本与输入快照不匹配")
+	}
+	selectedInput.RuleVersion = selectedRuleVersion
+	canonicalRunID, err := simulation.RunIDForInput(selectedInput)
+	if err != nil {
+		return nil, err
+	}
+	if input.RunID == "" || input.RunID != canonicalRunID {
+		return nil, errcode.ErrBadRequest.WithMsg("已选运行标识与输入快照不匹配")
+	}
+	return &simmodel.RunResult{RunID: canonicalRunID, Snapshot: simmodel.RunSnapshot{Input: selectedInput, RuleVersion: selectedInput.RuleVersion}}, nil
+}
+
+func (s *Service) runConversation(ctx context.Context, req Request, provider llm.Provider, modelID string, state *runContext) (*Response, error) {
+	tools := RegisteredTools()
+	messages := []llm.Message{{Role: "system", Content: "你是玉米基差销售推演工作台助手。金额、排名、规则版本和失败原因只能引用工具返回的结构化结果；不得推测、改写或编造数值。变更只形成独立试算提案，不会修改工作台草稿。"}, {Role: "user", Content: req.Question}}
+	out := &Response{Model: modelID, Tools: []ToolResult{}}
+	for callNo := 0; callNo <= maxToolCalls; callNo++ {
+		resp, err := provider.Chat(ctx, llm.Request{Model: modelID, Messages: messages, Tools: tools, MaxTokens: 1200})
+		if err != nil {
+			return out, classifyModelError(ctx, err)
+		}
+		if resp == nil {
+			return out, errcode.ErrLLMBadResponse
+		}
+		if len(resp.ToolCalls) == 0 {
+			out.Answer = resp.Content
+			return out, nil
+		}
+		messages = append(messages, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls})
+		messages, err = s.executeToolCalls(ctx, req, modelID, state, out, messages, resp.ToolCalls)
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, errcode.ErrLLMBudgetExceeded.WithMsg("Agent 调用轮数达到上限，请缩小问题范围")
+}
+
+func (s *Service) executeToolCalls(ctx context.Context, req Request, modelID string, state *runContext, out *Response, messages []llm.Message, calls []llm.ToolCall) ([]llm.Message, error) {
+	for _, call := range calls {
+		if len(out.Tools) >= maxToolCalls {
+			return messages, errcode.ErrLLMBudgetExceeded.WithMsg("Agent 工具调用达到 8 次上限，请缩小问题范围")
+		}
+		start := time.Now()
+		data, toolErr := s.execute(ctx, state, call.Name, call.Arguments)
+		result := ToolResult{Name: call.Name, Status: "ok", Data: data, DurationMS: time.Since(start).Milliseconds()}
+		if toolErr != nil {
+			result.Status = "error"
+			result.Error = toolMessage(toolErr)
+			result.ErrorType = toolErrorType(toolErr)
+		}
+		out.Tools = append(out.Tools, result)
+		s.log.Info("工作台 Agent 工具执行", "request_id", req.RequestID, "model", modelID, "tool", call.Name, "duration_ms", result.DurationMS, "status", result.Status, "rule_version", resultRuleVersion(data))
+		serialized, _ := json.Marshal(result)
+		messages = append(messages, llm.Message{Role: "tool", ToolCallID: call.ID, Content: string(serialized)})
+	}
+	return messages, nil
+}
+
+// RegisteredTools 返回服务端固定工具及严格 JSON Schema。
+func RegisteredTools() []llm.Tool {
+	return []llm.Tool{
+		{Name: "get_simulation_context", Description: "读取本次请求绑定的草稿或已选运行摘要", Parameters: json.RawMessage(`{"type":"object","properties":{"selection":{"type":"string","enum":["draft","selected_run"]}},"required":["selection"],"additionalProperties":false}`)},
+		{Name: "query_market_quotes", Description: "查询服务端配置来源中的标准化行情", Parameters: json.RawMessage(`{"type":"object","properties":{"data_source_id":{"type":"string","minLength":1},"instrument":{"type":"string","minLength":1},"price_type":{"type":"string","enum":["spot_quote","futures_trade","futures_close","futures_settlement"]},"region":{"type":"string"},"quote_basis":{"type":"string"},"business_date":{"type":"string"},"as_of":{"type":"string"}},"required":["data_source_id","instrument","price_type"],"additionalProperties":false}`)},
+		{Name: "propose_simulation_changes", Description: "基于草稿或已选运行提出独立输入变化", Parameters: json.RawMessage(`{"type":"object","properties":{"selection":{"type":"string","enum":["draft","selected_run"]},"changes":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"operation":{"type":"string","enum":["set_price","use_quote"]},"field":{"type":"string","enum":["spot_start","futures_start","future_spot","pricing_futures"]},"scenario_id":{"type":"string"},"date":{"type":"string"},"amount":{"type":"string"},"quote_ref":{"type":"string"}},"required":["operation","field"],"additionalProperties":false}}},"required":["selection","changes"],"additionalProperties":false}`)},
+		{Name: "run_simulation", Description: "运行当前快照或有效提案的独立试算", Parameters: json.RawMessage(`{"type":"object","properties":{"selection":{"type":"string","enum":["draft","selected_run","trial"]},"proposal_ref":{"type":"string","minLength":1}},"required":["selection"],"additionalProperties":false}`)},
+	}
+}
+
+type contextArgs struct {
+	Selection string `json:"selection"`
+}
+type quoteArgs struct {
+	DataSourceID string `json:"data_source_id"`
+	Instrument   string `json:"instrument"`
+	PriceType    string `json:"price_type"`
+	Region       string `json:"region"`
+	QuoteBasis   string `json:"quote_basis"`
+	BusinessDate string `json:"business_date"`
+	AsOf         string `json:"as_of"`
+}
+type change struct {
+	Operation  string `json:"operation"`
+	Field      string `json:"field"`
+	ScenarioID string `json:"scenario_id"`
+	Date       string `json:"date"`
+	Amount     string `json:"amount"`
+	QuoteRef   string `json:"quote_ref"`
+}
+type proposeArgs struct {
+	Selection string   `json:"selection"`
+	Changes   []change `json:"changes"`
+}
+type runArgs struct {
+	Selection   string `json:"selection"`
+	ProposalRef string `json:"proposal_ref"`
+}
+
+func (s *Service) execute(ctx context.Context, state *runContext, name, raw string) (json.RawMessage, error) {
+	switch name {
+	case "get_simulation_context":
+		return executeContextTool(state, raw)
+	case "query_market_quotes":
+		return s.executeQuoteTool(ctx, state, raw)
+	case "propose_simulation_changes":
+		return executeProposalTool(state, raw)
+	case "run_simulation":
+		return s.executeRunTool(ctx, state, raw)
+	default:
+		return nil, unavailable()
+	}
+}
+
+func executeContextTool(state *runContext, raw string) (json.RawMessage, error) {
+	var args contextArgs
+	if err := decodeStrict(raw, &args); err != nil || args.Selection == "" {
+		return nil, invalidArgs(err)
+	}
+	input, runID := state.draft, ""
+	if args.Selection == "selected_run" {
+		if state.selected == nil {
+			return nil, unavailable()
+		}
+		input, runID = state.selected.Snapshot.Input, state.selected.RunID
+	} else if args.Selection != "draft" {
+		return nil, invalidArgs(nil)
+	}
+	return encode(map[string]any{"draft_revision": input.DraftRevision, "run_id": runID, "rule_version": input.RuleVersion, "initial_state": input.InitialState, "scenarios": input.Scenarios, "strategies": input.Strategies}), nil
+}
+
+func (s *Service) executeQuoteTool(ctx context.Context, state *runContext, raw string) (json.RawMessage, error) {
+	var args quoteArgs
+	if err := decodeStrict(raw, &args); err != nil {
+		return nil, invalidArgs(err)
+	}
+	if args.Instrument == "" || args.DataSourceID == "" || args.PriceType == "" || (args.BusinessDate == "" && args.AsOf == "") {
+		return nil, invalidArgs(nil)
+	}
+	if s.market == nil {
+		return nil, errcode.ErrMarketUpstreamUnavailable
+	}
+	result, err := s.market.QueryQuotes(ctx, marketmodel.QueryRequest{DataSourceID: args.DataSourceID, BusinessDate: args.BusinessDate, AsOf: args.AsOf, Items: []marketmodel.QueryItem{{Instrument: args.Instrument, PriceType: args.PriceType, Region: args.Region, QuoteBasis: args.QuoteBasis}}})
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Quotes) != 1 {
+		return nil, errcode.ErrMarketUpstreamUnavailable
+	}
+	ref := newRef()
+	state.quotes[ref] = quoteReference{value: result.Quotes[0], sourceID: args.DataSourceID, expiresAt: state.now().Add(refLifetime)}
+	return encode(map[string]any{"result": result, "quote_ref": ref}), nil
+}
+
+func executeProposalTool(state *runContext, raw string) (json.RawMessage, error) {
+	var args proposeArgs
+	if err := decodeStrict(raw, &args); err != nil || args.Selection == "" {
+		return nil, invalidArgs(err)
+	}
+	base, baseRunID := cloneRunRequest(state.draft), ""
+	if args.Selection == "selected_run" {
+		if state.selected == nil {
+			return nil, unavailable()
+		}
+		base, baseRunID = cloneRunRequest(state.selected.Snapshot.Input), state.selected.RunID
+	} else if args.Selection != "draft" {
+		return nil, invalidArgs(nil)
+	}
+	if len(args.Changes) == 0 || len(args.Changes) > 20 {
+		return nil, invalidArgs(nil)
+	}
+	changes := make([]string, 0, len(args.Changes))
+	for _, item := range args.Changes {
+		if err := applyChange(&base, item, state.quotes, state.now); err != nil {
+			return nil, err
+		}
+		changes = append(changes, changeLabel(item))
+	}
+	ref := newRef()
+	state.proposals[ref] = proposalReference{value: proposal{input: base, changes: changes, baseRunID: baseRunID}, expiresAt: state.now().Add(refLifetime)}
+	return encode(map[string]any{"proposal_ref": ref, "changes": changes, "base_run_id": baseRunID, "draft_revision": base.DraftRevision}), nil
+}
+
+func (s *Service) executeRunTool(ctx context.Context, state *runContext, raw string) (json.RawMessage, error) {
+	var args runArgs
+	if err := decodeStrict(raw, &args); err != nil || args.Selection == "" {
+		return nil, invalidArgs(err)
+	}
+	input, changes, baseRunID, err := selectRunInput(state, args)
+	if err != nil {
+		return nil, err
+	}
+	if s.simulation == nil {
+		return nil, errcode.ErrDependencyUnavailable
+	}
+	result, err := s.simulation.Run(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	return encode(map[string]any{"run_id": result.RunID, "base_run_id": baseRunID, "draft_revision": result.Snapshot.Input.DraftRevision, "changes": changes, "rule_version": result.Snapshot.RuleVersion, "result": result}), nil
+}
+
+func selectRunInput(state *runContext, args runArgs) (simmodel.RunRequest, []string, string, error) {
+	input, changes, baseRunID := state.draft, []string{}, ""
+	switch args.Selection {
+	case "draft":
+		if args.ProposalRef != "" {
+			return input, nil, "", invalidArgs(nil)
+		}
+	case "selected_run":
+		if state.selected == nil || args.ProposalRef != "" {
+			return input, nil, "", unavailable()
+		}
+		input, baseRunID = state.selected.Snapshot.Input, state.selected.RunID
+	case "trial":
+		ref, ok := state.proposals[args.ProposalRef]
+		if !ok || state.now().After(ref.expiresAt) {
+			return input, nil, "", unavailable()
+		}
+		input, changes, baseRunID = ref.value.input, ref.value.changes, ref.value.baseRunID
+	default:
+		return input, nil, "", invalidArgs(nil)
+	}
+	return input, changes, baseRunID, nil
+}
+
+func cloneRunRequest(input simmodel.RunRequest) simmodel.RunRequest {
+	out := input
+	out.Scenarios = make([]simmodel.Scenario, len(input.Scenarios))
+	for index, scenario := range input.Scenarios {
+		out.Scenarios[index] = scenario
+		if scenario.FutureSpotPrices != nil {
+			out.Scenarios[index].FutureSpotPrices = make(map[string]*simmodel.PriceInput, len(scenario.FutureSpotPrices))
+			for date, price := range scenario.FutureSpotPrices {
+				if price == nil {
+					out.Scenarios[index].FutureSpotPrices[date] = nil
+					continue
+				}
+				copied := *price
+				out.Scenarios[index].FutureSpotPrices[date] = &copied
+			}
+		}
+		if scenario.PricingFutures != nil {
+			copied := *scenario.PricingFutures
+			out.Scenarios[index].PricingFutures = &copied
+		}
+	}
+	out.Strategies = append([]simmodel.Strategy(nil), input.Strategies...)
+	for index := range out.Strategies {
+		out.Strategies[index].PurchaseBatches = append([]simmodel.PurchaseBatch(nil), input.Strategies[index].PurchaseBatches...)
+	}
+	if input.SwitchPoint != nil {
+		copied := *input.SwitchPoint
+		out.SwitchPoint = &copied
+	}
+	return out
+}
+
+func validAgentDate(value string) bool {
+	if len(value) != len("2006-01-02") {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", value)
+	return err == nil
+}
+
+func decodeStrict(raw string, target any) error {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("trailing JSON")
+	}
+	return nil
+}
+func invalidArgs(error) error { return errcode.ErrBadRequest.WithMsg("Agent 工具参数无效") }
+func unavailable() error {
+	return errcode.ErrNotFound.WithMsg("引用在本次请求中不存在、已过期或无权访问")
+}
+func encode(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+func newRef() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("ref-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
+func toolErrorType(err error) string {
+	var businessErr *errcode.Error
+	if errors.As(err, &businessErr) {
+		switch businessErr.Code {
+		case errcode.ErrBadRequest.Code:
+			return "invalid_arguments"
+		case errcode.ErrNotFound.Code:
+			return "reference_unavailable"
+		case errcode.ErrMarketTimeout.Code, errcode.ErrLLMTimeout.Code:
+			return "timeout"
+		case errcode.ErrMarketUpstreamUnavailable.Code, errcode.ErrLLMUnavailable.Code:
+			return "upstream_unavailable"
+		case errcode.ErrSimulationBudgetExceeded.Code, errcode.ErrLLMBudgetExceeded.Code:
+			return "budget_exceeded"
+		}
+	}
+	return "upstream_unavailable"
+}
+
+func toolMessage(err error) string {
+	var e *errcode.Error
+	if errors.As(err, &e) {
+		return e.Msg
+	}
+	return "工具暂时不可用，请检查行情来源或直接运行工作台推演"
+}
+func classifyModelError(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return errcode.ErrLLMTimeout
+	}
+	return errcode.From(err)
+}
+func resultRuleVersion(data json.RawMessage) string {
+	var v struct {
+		RuleVersion string `json:"rule_version"`
+	}
+	_ = json.Unmarshal(data, &v)
+	return v.RuleVersion
+}
+func changeLabel(item change) string {
+	return strings.Join([]string{item.Operation, item.Field, item.ScenarioID, item.Date, item.Amount}, " ")
+}
+
+func applyChange(input *simmodel.RunRequest, item change, quotes map[string]quoteReference, now func() time.Time) error {
+	if item.Field != "spot_start" && item.Field != "futures_start" && item.Field != "future_spot" && item.Field != "pricing_futures" {
+		return invalidArgs(nil)
+	}
+	if item.Field == "future_spot" || item.Field == "pricing_futures" {
+		if !validAgentDate(item.Date) || item.Date < input.InitialState.StartDate || item.Date > input.InitialState.DeliveryDeadline {
+			return invalidArgs(nil)
+		}
+	}
+	price, err := changePrice(item, quotes, now)
+	if err != nil {
+		return err
+	}
+	if item.Field == "spot_start" || item.Field == "futures_start" {
+		return applyInitialPrice(input, item, price)
+	}
+	return applyScenarioPrice(input, item, price)
+}
+
+func changePrice(item change, quotes map[string]quoteReference, now func() time.Time) (simmodel.PriceInput, error) {
+	switch item.Operation {
+	case "set_price":
+		if item.Amount == "" || item.QuoteRef != "" {
+			return simmodel.PriceInput{}, invalidArgs(nil)
+		}
+		priceType := simmodel.PriceTypeSpotReference
+		if strings.Contains(item.Field, "futures") {
+			priceType = simmodel.PriceTypeFuturesReference
+		}
+		return simmodel.PriceInput{Amount: item.Amount, PriceType: priceType, Usage: simmodel.UsageAssumption, Source: simmodel.SourceManual}, nil
+	case "use_quote":
+		ref, ok := quotes[item.QuoteRef]
+		if !ok || now().After(ref.expiresAt) || ref.value.Status != marketmodel.StatusAvailable || ref.value.Amount == "" {
+			return simmodel.PriceInput{}, unavailable()
+		}
+		return simmodel.PriceInput{
+			Amount: ref.value.Amount, PriceType: ref.value.PriceType, Usage: simmodel.UsageAssumption,
+			Source: simmodel.SourceProvider, DataSourceID: ref.sourceID, ProviderQuoteID: ref.value.ProviderQuoteID,
+			Instrument: ref.value.Instrument, Region: ref.value.Region, QuoteBasis: ref.value.QuoteBasis,
+			Currency: ref.value.Currency, Unit: ref.value.Unit, ObservedAt: ref.value.ObservedAt,
+			AvailableAt: ref.value.AvailableAt, ReceivedAt: ref.value.ReceivedAt, Revision: ref.value.Revision,
+		}, nil
+	default:
+		return simmodel.PriceInput{}, invalidArgs(nil)
+	}
+}
+
+func applyInitialPrice(input *simmodel.RunRequest, item change, price simmodel.PriceInput) error {
+	if item.ScenarioID != "" || item.Date != "" {
+		return invalidArgs(nil)
+	}
+	price.BusinessDate = input.InitialState.StartDate
+	if item.Field == "spot_start" {
+		input.InitialState.SpotStart = price
+		return nil
+	}
+	input.InitialState.FuturesStart = price
+	return nil
+}
+
+func applyScenarioPrice(input *simmodel.RunRequest, item change, price simmodel.PriceInput) error {
+	if item.ScenarioID == "" {
+		return invalidArgs(nil)
+	}
+	for i := range input.Scenarios {
+		scenario := &input.Scenarios[i]
+		if scenario.ID != item.ScenarioID {
+			continue
+		}
+		if item.Field == "pricing_futures" {
+			if item.Date != "" {
+				return invalidArgs(nil)
+			}
+			price.BusinessDate = scenario.PricingDate
+			scenario.PricingFutures = &price
+			return nil
+		}
+		if item.Date == "" {
+			return invalidArgs(nil)
+		}
+		if scenario.FutureSpotPrices == nil {
+			scenario.FutureSpotPrices = map[string]*simmodel.PriceInput{}
+		}
+		scenario.FutureSpotPrices[item.Date] = &price
+		return nil
+	}
+	return unavailable()
+}
