@@ -12,6 +12,7 @@ import (
 	"github.com/ccnuzw/trading-platform/internal/handler"
 	"github.com/ccnuzw/trading-platform/internal/middleware"
 	"github.com/ccnuzw/trading-platform/internal/model"
+	simmodel "github.com/ccnuzw/trading-platform/internal/model/simulation"
 	"github.com/ccnuzw/trading-platform/internal/pkg/errcode"
 	simulation "github.com/ccnuzw/trading-platform/internal/service/simulation"
 	workbenchagent "github.com/ccnuzw/trading-platform/internal/service/workbench_agent"
@@ -48,6 +49,54 @@ func workbenchAgentEngine(provider llm.Provider) *gin.Engine {
 		authed.POST("/simulation/agent", h.Run)
 	})
 	return engine
+}
+
+func TestWorkbenchAgentHandler_SelectedRunRevisionMismatchRejectsBeforeModelCall(t *testing.T) {
+	provider := &handlerAgentProvider{}
+	engine := workbenchAgentEngine(provider)
+
+	var input simmodel.RunRequest
+	if err := json.Unmarshal([]byte(simulationRunJSON), &input); err != nil {
+		t.Fatal(err)
+	}
+	input.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
+	selectedInput := input
+	selectedInput.DraftRevision++
+	runID, err := simulation.RunIDForInput(selectedInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"question":       "分析已选运行",
+		"draft_revision": input.DraftRevision,
+		"draft":          input,
+		"selected_run": map[string]any{
+			"run_id": runID,
+			"snapshot": map[string]any{
+				"input":        selectedInput,
+				"rule_version": simmodel.RuleVersionCornBasisSaleV1,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doJSON(engine, http.MethodPost, "/api/v1/simulation/agent", string(body), bearer(signAs(t, 1, model.RoleUser)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("已选运行快照版本冲突应返回 409，实际 %d：%s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		Code int `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("响应不是合法 JSON：%v", err)
+	}
+	if response.Code != errcode.ErrConflict.Code {
+		t.Fatalf("应返回冲突业务码 %d，实际 %d", errcode.ErrConflict.Code, response.Code)
+	}
+	if provider.calls != 0 {
+		t.Fatalf("已选运行快照版本冲突不应调用模型，实际调用 %d 次", provider.calls)
+	}
 }
 
 func TestWorkbenchAgentHandler_ErrorPreservesCompletedTools(t *testing.T) {

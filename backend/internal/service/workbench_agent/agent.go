@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	maxToolCalls = 8
-	agentTimeout = 45 * time.Second
-	refLifetime  = 10 * time.Minute
+	maxToolCalls          = 8
+	agentTimeout          = 45 * time.Second
+	refLifetime           = 10 * time.Minute
+	agentSetPriceRevision = "agent:set_price"
 )
 
 // ModelResolver 返回当前用户已选择且可用的文本模型。
@@ -155,6 +156,13 @@ func (s *Service) validateRequest(req Request) error {
 	}
 	if req.DraftRevision != 0 && req.DraftRevision != req.Draft.DraftRevision {
 		return errcode.ErrConflict.WithMsg("工作台草稿版本与 Agent 请求版本不一致，请刷新后重试")
+	}
+	effectiveDraftRevision := req.DraftRevision
+	if effectiveDraftRevision == 0 {
+		effectiveDraftRevision = req.Draft.DraftRevision
+	}
+	if req.SelectedRun != nil && req.SelectedRun.Snapshot.Input.DraftRevision != effectiveDraftRevision {
+		return errcode.ErrConflict.WithMsg("已选运行快照与 Agent 请求草稿版本不一致，请刷新后重试")
 	}
 	if s.models == nil {
 		return errcode.ErrDependencyUnavailable
@@ -288,7 +296,7 @@ type runArgs struct {
 func (s *Service) execute(ctx context.Context, state *runContext, name, raw string) (json.RawMessage, error) {
 	switch name {
 	case "get_simulation_context":
-		return executeContextTool(state, raw)
+		return s.executeContextTool(ctx, state, raw)
 	case "query_market_quotes":
 		return s.executeQuoteTool(ctx, state, raw)
 	case "propose_simulation_changes":
@@ -300,21 +308,39 @@ func (s *Service) execute(ctx context.Context, state *runContext, name, raw stri
 	}
 }
 
-func executeContextTool(state *runContext, raw string) (json.RawMessage, error) {
+func (s *Service) executeContextTool(ctx context.Context, state *runContext, raw string) (json.RawMessage, error) {
 	var args contextArgs
 	if err := decodeStrict(raw, &args); err != nil || args.Selection == "" {
 		return nil, invalidArgs(err)
 	}
-	input, runID := state.draft, ""
-	if args.Selection == "selected_run" {
-		if state.selected == nil {
-			return nil, unavailable()
-		}
-		input, runID = state.selected.Snapshot.Input, state.selected.RunID
-	} else if args.Selection != "draft" {
+	if args.Selection == "draft" {
+		input := state.draft
+		return encode(map[string]any{"draft_revision": input.DraftRevision, "run_id": "", "rule_version": input.RuleVersion, "initial_state": input.InitialState, "scenarios": input.Scenarios, "strategies": input.Strategies}), nil
+	}
+	if args.Selection != "selected_run" {
 		return nil, invalidArgs(nil)
 	}
-	return encode(map[string]any{"draft_revision": input.DraftRevision, "run_id": runID, "rule_version": input.RuleVersion, "initial_state": input.InitialState, "scenarios": input.Scenarios, "strategies": input.Strategies}), nil
+	if state.selected == nil {
+		return nil, unavailable()
+	}
+	if s.simulation == nil {
+		return nil, errcode.ErrDependencyUnavailable
+	}
+	result, err := s.simulation.Run(ctx, state.selected.Snapshot.Input)
+	if err != nil {
+		return nil, err
+	}
+	if result.RunID != state.selected.RunID {
+		return nil, errcode.ErrConflict.WithMsg("已选运行复算结果与运行标识不一致，请刷新后重试")
+	}
+	state.selected = result
+	state.base = result
+	return encode(map[string]any{
+		"draft_revision":   result.Snapshot.Input.DraftRevision,
+		"run_id":           result.RunID,
+		"rule_version":     result.Snapshot.RuleVersion,
+		"scenario_results": result.ScenarioResults,
+	}), nil
 }
 
 func (s *Service) executeQuoteTool(ctx context.Context, state *runContext, raw string) (json.RawMessage, error) {
@@ -384,6 +410,9 @@ func (s *Service) executeRunTool(ctx context.Context, state *runContext, raw str
 	result, err := s.simulation.Run(ctx, input)
 	if err != nil {
 		return nil, err
+	}
+	if args.Selection == "selected_run" && result.RunID != baseRunID {
+		return nil, errcode.ErrConflict.WithMsg("已选运行复算结果与运行标识不一致，请刷新后重试")
 	}
 	return encode(map[string]any{"run_id": result.RunID, "base_run_id": baseRunID, "draft_revision": result.Snapshot.Input.DraftRevision, "changes": changes, "rule_version": result.Snapshot.RuleVersion, "result": result}), nil
 }
@@ -484,6 +513,8 @@ func toolErrorType(err error) string {
 			return "invalid_arguments"
 		case errcode.ErrNotFound.Code:
 			return "reference_unavailable"
+		case errcode.ErrConflict.Code:
+			return "conflict"
 		case errcode.ErrMarketTimeout.Code, errcode.ErrLLMTimeout.Code:
 			return "timeout"
 		case errcode.ErrMarketUpstreamUnavailable.Code, errcode.ErrLLMUnavailable.Code:
@@ -523,7 +554,7 @@ func applyChange(input *simmodel.RunRequest, item change, quotes map[string]quot
 	if item.Field != "spot_start" && item.Field != "futures_start" && item.Field != "future_spot" && item.Field != "pricing_futures" {
 		return invalidArgs(nil)
 	}
-	if item.Field == "future_spot" || item.Field == "pricing_futures" {
+	if item.Field == "future_spot" {
 		if !validAgentDate(item.Date) || item.Date < input.InitialState.StartDate || item.Date > input.InitialState.DeliveryDeadline {
 			return invalidArgs(nil)
 		}
@@ -548,7 +579,16 @@ func changePrice(item change, quotes map[string]quoteReference, now func() time.
 		if strings.Contains(item.Field, "futures") {
 			priceType = simmodel.PriceTypeFuturesReference
 		}
-		return simmodel.PriceInput{Amount: item.Amount, PriceType: priceType, Usage: simmodel.UsageAssumption, Source: simmodel.SourceManual}, nil
+		usage := simmodel.UsageAssumption
+		if item.Field == "spot_start" || item.Field == "futures_start" {
+			usage = simmodel.UsageReference
+		}
+		// 核心价格来源枚举尚无 agent；保留兼容的 manual 来源，并用 revision 明确标记
+		// 这是 Agent 的 set_price 建议，避免快照在追溯时被误认为用户人工录入。
+		return simmodel.PriceInput{
+			Amount: item.Amount, PriceType: priceType, Usage: usage,
+			Source: simmodel.SourceManual, Revision: agentSetPriceRevision,
+		}, nil
 	case "use_quote":
 		ref, ok := quotes[item.QuoteRef]
 		if !ok || now().After(ref.expiresAt) || ref.value.Status != marketmodel.StatusAvailable || ref.value.Amount == "" {
