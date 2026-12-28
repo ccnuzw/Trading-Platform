@@ -1,0 +1,112 @@
+{
+  "notice": "MOCK / 非真实业务数据。仅用于 corn_basis_sale_v1 规则回归与模拟 UAT；不得用于生产、默认示例或业务口径确认。",
+  "orders": [
+    {
+      "mock_id": "MOCK-CORN-01",
+      "case": "正常可算；同一订单比较无套保与部分套保两种安排",
+      "request": {
+        "schema_version": 1,
+        "draft_revision": 1,
+        "case_type": "corn_basis_sale",
+        "initial_state": {
+          "start_date": "2031-01-10",
+          "pricing_start_date": "2031-01-10",
+          "pricing_deadline": "2031-01-20",
+          "delivery_deadline": "2031-01-25",
+          "sale_tons": 1000,
+          "contract_basis": "20.00",
+          "purchased_tons": 200,
+          "purchased_unit_cost": "2200.00",
+          "spot_start": {"amount":"2250.00","business_date":"2031-01-10","price_type":"spot_reference","usage":"reference","source":"manual"},
+          "futures_start": {"amount":"2300.00","business_date":"2031-01-10","price_type":"futures_reference","usage":"reference","source":"manual"},
+          "futures_contract_code": "MOCK-FUTURES",
+          "contract_multiplier": 10
+        },
+        "scenarios": [{
+          "id": "mock-rise",
+          "name": "MOCK 情景",
+          "pricing_date": "2031-01-20",
+          "future_spot_prices": {"2031-01-20":{"amount":"2300.00","business_date":"2031-01-20","price_type":"spot_reference","usage":"assumption","source":"manual"}},
+          "pricing_futures": {"amount":"2320.00","business_date":"2031-01-20","price_type":"futures_reference","usage":"assumption","source":"manual"}
+        }],
+        "strategies": [
+          {"id":"mock-no-hedge","name":"MOCK 无套保","purchase_batches":[{"date":"2031-01-10","tons":400},{"date":"2031-01-20","tons":400}],"target_hedge_tons":0},
+          {"id":"mock-partial-hedge","name":"MOCK 部分套保","purchase_batches":[{"date":"2031-01-10","tons":400},{"date":"2031-01-20","tons":400}],"target_hedge_tons":300}
+        ]
+      },
+      "expected": [
+        {"scenario_id":"mock-rise","strategy_id":"mock-no-hedge","status":"valid","sale_revenue":"2340000.00","purchased_cost":"440000.00","planned_purchase_cost":"1820000.00","total_purchase_cost":"2260000.00","hedge_pnl":"0.00","gross_profit":"80000.00","hedge_lots":0,"uncovered_tons":1000},
+        {"scenario_id":"mock-rise","strategy_id":"mock-partial-hedge","status":"valid","sale_revenue":"2340000.00","purchased_cost":"440000.00","planned_purchase_cost":"1820000.00","total_purchase_cost":"2260000.00","hedge_pnl":"-6000.00","gross_profit":"74000.00","hedge_lots":30,"uncovered_tons":700}
+      ]
+    },
+    {
+      "mock_id": "MOCK-CORN-02",
+      "case": "已采购数量等于销售数量；同日点价；空采购批次及套保取整边界",
+      "request": {
+        "schema_version": 1,
+        "draft_revision": 1,
+        "case_type": "corn_basis_sale",
+        "initial_state": {
+          "start_date": "2031-02-05",
+          "pricing_start_date": "2031-02-05",
+          "pricing_deadline": "2031-02-05",
+          "delivery_deadline": "2031-02-20",
+          "sale_tons": 1200,
+          "contract_basis": "-20.00",
+          "purchased_tons": 1200,
+          "purchased_unit_cost": "2100.00",
+          "spot_start": {"amount":"2080.00","business_date":"2031-02-05","price_type":"spot_reference","usage":"reference","source":"manual"},
+          "futures_start": {"amount":"2150.00","business_date":"2031-02-05","price_type":"futures_reference","usage":"reference","source":"manual"},
+          "futures_contract_code": "MOCK-FUTURES",
+          "contract_multiplier": 10
+        },
+        "scenarios": [{"id":"mock-same-day","name":"MOCK 同日点价","pricing_date":"2031-02-05"}],
+        "strategies": [
+          {"id":"mock-fully-hedged","name":"MOCK 全覆盖目标","purchase_batches":[],"target_hedge_tons":1200},
+          {"id":"mock-fractional-lot","name":"MOCK 非整手目标","purchase_batches":[],"target_hedge_tons":1199}
+        ]
+      },
+      "expected": [
+        {"scenario_id":"mock-same-day","strategy_id":"mock-fully-hedged","status":"valid","sale_revenue":"2556000.00","purchased_cost":"2520000.00","planned_purchase_cost":"0.00","total_purchase_cost":"2520000.00","hedge_pnl":"0.00","gross_profit":"36000.00","hedge_lots":120,"uncovered_tons":0},
+        {"scenario_id":"mock-same-day","strategy_id":"mock-fractional-lot","status":"valid","sale_revenue":"2556000.00","purchased_cost":"2520000.00","planned_purchase_cost":"0.00","total_purchase_cost":"2520000.00","hedge_pnl":"0.00","gross_profit":"36000.00","hedge_lots":119,"uncovered_tons":10}
+      ]
+    },
+    {
+      "mock_id": "MOCK-CORN-03",
+      "case": "缺少未来采购价与采购日期越过交付截止；约束错误优先于缺价",
+      "request": {
+        "schema_version": 1,
+        "draft_revision": 1,
+        "case_type": "corn_basis_sale",
+        "initial_state": {
+          "start_date": "2031-03-01",
+          "pricing_start_date": "2031-03-01",
+          "pricing_deadline": "2031-03-15",
+          "delivery_deadline": "2031-03-20",
+          "sale_tons": 1000,
+          "contract_basis": "15.00",
+          "purchased_tons": 200,
+          "purchased_unit_cost": "2100.00",
+          "spot_start": {"amount":"2120.00","business_date":"2031-03-01","price_type":"spot_reference","usage":"reference","source":"manual"},
+          "futures_start": {"amount":"2100.00","business_date":"2031-03-01","price_type":"futures_reference","usage":"reference","source":"manual"},
+          "futures_contract_code": "MOCK-FUTURES",
+          "contract_multiplier": 10
+        },
+        "scenarios": [{
+          "id":"mock-missing",
+          "name":"MOCK 缺价",
+          "pricing_date":"2031-03-15",
+          "pricing_futures":{"amount":"2140.00","business_date":"2031-03-15","price_type":"futures_reference","usage":"assumption","source":"manual"}
+        }],
+        "strategies": [
+          {"id":"mock-missing-price","name":"MOCK 缺采购价","purchase_batches":[{"date":"2031-03-15","tons":800}],"target_hedge_tons":200},
+          {"id":"mock-late-purchase","name":"MOCK 越期采购","purchase_batches":[{"date":"2031-03-21","tons":800}],"target_hedge_tons":0}
+        ]
+      },
+      "expected": [
+        {"scenario_id":"mock-missing","strategy_id":"mock-missing-price","status":"missing_or_invalid_input","reason":"missing_price","field":"scenario.future_spot_prices","date":"2031-03-15"},
+        {"scenario_id":"mock-missing","strategy_id":"mock-late-purchase","status":"constraint_violation","reason":"purchase_date_out_of_range","field":"strategy.purchase_batches","date":"2031-03-21"}
+      ]
+    }
+  ]
+}
