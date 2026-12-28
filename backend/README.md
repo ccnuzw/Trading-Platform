@@ -1,6 +1,6 @@
 # backend
 
-Trading Platform 的 Go + Gin 后端基础服务。当前只提供平台基础能力，交易模拟领域将在产品设计确认后接入。
+Trading Platform 的 Go + Gin 后端基础服务。当前提供平台基础能力、首期玉米推演和本地固定响应行情适配器。
 
 ## 当前范围
 
@@ -11,8 +11,9 @@ Trading Platform 的 Go + Gin 后端基础服务。当前只提供平台基础�
 - 管理端用户管理。
 - 模型供应商、模型目录和用户模型偏好管理。
 - 操作审计。
-
-当前不包含交易模拟、行情、商品、采购、套保、库存、现金流、风险评分或复盘接口。
+- 玉米基差销售推演（候选生成、情景展开、运行比较与切换点）。
+- 行情查询服务、供应商适配合同与本地固定响应适配器（`fixture`）；真实供应商待业务选定后按同一合同替换。
+- 工作台 Agent：`POST /api/v1/simulation/agent`，复用用户文本模型偏好、行情与推演服务；工具输出保留结构化数据，变更仅供独立试算。
 
 ## 技术栈
 
@@ -70,6 +71,7 @@ curl -s http://127.0.0.1:8080/ready
 | `auth.secret` | JWT 签名密钥，非 debug 必须注入且至少 32 字节 |
 | `auth.issuer` | `trading-platform` |
 | `security.encryption_key` | 模型供应商敏感字段加密主密钥 |
+| `market.sources` | 行情来源列表：`id`、`name`、`adapter`（当前支持 `fixture`）、`enabled`、`max_age`、`timeout` |
 | `log.level` | 日志级别 |
 | `log.format` | `json` 或 `text` |
 
@@ -97,8 +99,11 @@ APP_DATABASE_DSN='host=127.0.0.1 port=15432 user=postgres password=postgres dbna
 | `/api/v1/admin/audit-logs/*` | 管理员 / 超级管理员 | 操作审计 |
 | `/api/v1/models` | 是 | 可用模型列表 |
 | `/api/v1/auth/model-preference` | 是 | 当前用户模型偏好 |
+| `/api/v1/market/sources` | 是 | 已启用的行情来源列表 |
+| `/api/v1/market/quotes` | 是 | 查询标准化报价与时效状态 |
+| `/api/v1/simulation/agent` | 是 | 工作台 Agent 问答、行情 / 推演工具轨迹与独立试算 |
 
-交易模拟领域接口暂不注册。新领域需要先在 `docs/design/` 完成设计记录，再按后端分层规则实现。
+推演与行情接口的实施范围见 [平台总体设计](../docs/design/平台总体设计/平台总体设计.md) 与 [第三方数据与内置 Agent](../docs/design/第三方数据与内置Agent/第三方数据与内置Agent.md)。新领域需要先在 `docs/design/` 完成设计记录，再按后端分层规则实现。
 
 ## 目录
 
@@ -120,10 +125,11 @@ backend/
     ├── model/               # 表模型和请求结构
     ├── migration/           # 迁移执行器
     ├── agent/llm/           # 模型协议适配和目录
+    ├── market/fixture/      # 本地固定响应行情适配器
     └── pkg/                 # 通用错误、响应、日志、令牌等
 ```
 
-未来模拟业务按领域建立子包，例如 `internal/model/simulation`、`internal/service/risk`，不复制一套商品专属后端。
+首期推演使用一个领域，按完整输入同步返回结果。
 
 ## 检查
 
