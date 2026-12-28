@@ -61,6 +61,18 @@ security:
   # 本地 debug 留空会回退到内置开发密钥（固定值，仅限本地，重启后仍可解旧密文）。
   encryption_key: ""
 
+market:
+  # 行情来源由服务端配置；适配器负责外部 HTTP、代码映射、单位转换与错误翻译。
+  # 当前内置 fixture 适配器返回本地固定响应，不绑定任何商业 API；
+  # 后续接入真实供应商时新增适配器并在这里替换 adapter，推演核心无需改动。
+  sources:
+    - id: local-corn
+      name: 本地固定响应玉米行情
+      adapter: fixture
+      enabled: true
+      max_age: 24h
+      timeout: 2s
+
 log:
   # debug / info / warn / error
   level: info

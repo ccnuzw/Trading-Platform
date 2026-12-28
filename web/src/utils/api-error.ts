@@ -23,13 +23,16 @@ export class ApiError extends Error {
   readonly status: number;
   /** 后端请求 ID，便于对日志。 */
   readonly requestId?: string;
+  /** 后端失败 envelope 中附带的结构化部分结果。 */
+  readonly data?: unknown;
 
-  constructor(code: number, message: string, status = 0, requestId?: string) {
+  constructor(code: number, message: string, status = 0, requestId?: string, data?: unknown) {
     super(message);
     this.name = "ApiError";
     this.code = code;
     this.status = status;
     this.requestId = requestId;
+    this.data = data;
   }
 }
 
@@ -52,7 +55,13 @@ export function toApiError(error: unknown): ApiError {
     const body = response?.data as Envelope<unknown> | undefined;
 
     if (response && body && typeof body.code === "number") {
-      return new ApiError(body.code, body.msg || "请求失败", response.status, body.request_id);
+      return new ApiError(
+        body.code,
+        body.msg || "请求失败",
+        response.status,
+        body.request_id,
+        body.data,
+      );
     }
     if (response) {
       return new ApiError(response.status, `请求失败（HTTP ${response.status}）`, response.status);

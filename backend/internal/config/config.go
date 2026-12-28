@@ -19,6 +19,7 @@ type Config struct {
 	Redis    Redis    `mapstructure:"redis"`
 	Auth     Auth     `mapstructure:"auth"`
 	Security Security `mapstructure:"security"`
+	Market   Market   `mapstructure:"market"`
 	Log      Log      `mapstructure:"log"`
 }
 
@@ -97,6 +98,30 @@ type Security struct {
 	// 非 debug 环境必须由环境变量 APP_SECURITY_ENCRYPTION_KEY 注入。
 	// 轮换它会解不开历史密文；当前没有多版本密钥环，换钥后需重新填写供应商 API Key。
 	EncryptionKey string `mapstructure:"encryption_key"`
+}
+
+// Market 是行情来源配置。
+//
+// API 地址、凭据、超时和限流由服务端管理；凭据保留在适配器配置内，不进入前端或日志。
+type Market struct {
+	// Sources 是服务端配置的行情来源列表，只注册启用项。
+	Sources []MarketSource `mapstructure:"sources"`
+}
+
+// MarketSource 是一个行情来源的配置。
+type MarketSource struct {
+	// ID 是来源标识，查询与快照通过它引用来源。
+	ID string `mapstructure:"id"`
+	// Name 是来源展示名。
+	Name string `mapstructure:"name"`
+	// Adapter 是适配器类型；当前支持 fixture（本地固定响应）。
+	Adapter string `mapstructure:"adapter"`
+	// Enabled 为假时不注册该来源。
+	Enabled bool `mapstructure:"enabled"`
+	// MaxAge 是报价时效标准，超过后标记为 stale。
+	MaxAge time.Duration `mapstructure:"max_age"`
+	// Timeout 是单次上游调用超时。
+	Timeout time.Duration `mapstructure:"timeout"`
 }
 
 // Log 是日志配置。

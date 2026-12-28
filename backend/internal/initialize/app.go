@@ -20,6 +20,7 @@ import (
 	"github.com/ccnuzw/trading-platform/internal/agent/llm"
 	"github.com/ccnuzw/trading-platform/internal/cache"
 	"github.com/ccnuzw/trading-platform/internal/config"
+	marketfixture "github.com/ccnuzw/trading-platform/internal/market/fixture"
 	"github.com/ccnuzw/trading-platform/internal/middleware"
 	"github.com/ccnuzw/trading-platform/internal/pkg/logger"
 	"github.com/ccnuzw/trading-platform/internal/pkg/ratelimit"
@@ -27,6 +28,9 @@ import (
 	"github.com/ccnuzw/trading-platform/internal/repository"
 	"github.com/ccnuzw/trading-platform/internal/router"
 	"github.com/ccnuzw/trading-platform/internal/service"
+	market "github.com/ccnuzw/trading-platform/internal/service/market"
+	simulation "github.com/ccnuzw/trading-platform/internal/service/simulation"
+	workbenchagent "github.com/ccnuzw/trading-platform/internal/service/workbench_agent"
 )
 
 // shutdownTimeout 是优雅关闭的最长等待时间，超时后强制断开。
@@ -97,6 +101,11 @@ func New(cfg *config.Config) (*App, error) {
 			return nil, fmt.Errorf("升级供应商 API Key 加密失败: %w", err)
 		}
 	}
+	marketSvc, err := newMarketService(cfg.Market)
+	if err != nil {
+		closeDB(db)
+		return nil, err
+	}
 
 	engine := router.New(router.Deps{
 		Logger:         log,
@@ -107,6 +116,10 @@ func New(cfg *config.Config) (*App, error) {
 		UserAdmin:      userAdminSvc,
 		ModelProviders: providerSvc,
 		Audit:          auditSvc,
+		// 推演领域没有外部依赖：首期同步计算、不落库，因此不需要仓储。
+		Simulation:     simulation.NewService(),
+		Market:         marketSvc,
+		WorkbenchAgent: workbenchagent.NewService(providerSvc, marketSvc, simulation.NewService(), log),
 		AuthStore:      newAuthStore(repoDB),
 		AuthLimiter:    authLimiter,
 	})
@@ -183,6 +196,45 @@ func newModelProviderService(repoDB *repository.DB, masterSecret string) (*servi
 		secret.DeriveKey(masterSecret),
 		catalog,
 	), nil
+}
+
+// newMarketProvider 按配置的适配器类型构造行情供应商。
+//
+// 当前只注册本地固定响应适配器；真实供应商接入时在这里新增适配器并读取自身凭据配置，
+// 凭据不进入查询服务、前端或日志。
+func newMarketProvider(source config.MarketSource) (market.Provider, error) {
+	switch source.Adapter {
+	case "fixture":
+		return marketfixture.New(), nil
+	default:
+		return nil, fmt.Errorf("行情来源 %s 使用了不支持的适配器 %q", source.ID, source.Adapter)
+	}
+}
+
+// newMarketService 按配置组装行情查询服务；未启用的来源不注册。
+func newMarketService(cfg config.Market) (*market.Service, error) {
+	sources := make([]market.Source, 0, len(cfg.Sources))
+	for _, item := range cfg.Sources {
+		if !item.Enabled {
+			continue
+		}
+		if item.ID == "" {
+			return nil, fmt.Errorf("行情来源缺少 id")
+		}
+		provider, err := newMarketProvider(item)
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, market.Source{
+			ID:       item.ID,
+			Name:     item.Name,
+			Adapter:  item.Adapter,
+			MaxAge:   item.MaxAge,
+			Timeout:  item.Timeout,
+			Provider: provider,
+		})
+	}
+	return market.NewService(sources, nil), nil
 }
 
 // newAuthLimiter 按配置构造限流器：Redis 可用时跨实例共享，否则进程内。

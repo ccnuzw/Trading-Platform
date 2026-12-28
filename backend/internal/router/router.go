@@ -13,6 +13,9 @@ import (
 	"github.com/ccnuzw/trading-platform/internal/pkg/errcode"
 	"github.com/ccnuzw/trading-platform/internal/pkg/response"
 	"github.com/ccnuzw/trading-platform/internal/service"
+	market "github.com/ccnuzw/trading-platform/internal/service/market"
+	simulation "github.com/ccnuzw/trading-platform/internal/service/simulation"
+	workbenchagent "github.com/ccnuzw/trading-platform/internal/service/workbench_agent"
 )
 
 // Deps 是构造路由所需的依赖，由 initialize 组装后传入（A4）。
@@ -33,6 +36,12 @@ type Deps struct {
 	ModelProviders *service.ModelProviderService
 	// Audit 提供操作审计查询、目录与导出；为 nil 时不注册审计路由。
 	Audit *service.AuditService
+	// Simulation 提供推演领域的候选生成、情景展开与运行比较；为 nil 时不注册推演路由。
+	Simulation *simulation.Service
+	// Market 提供行情来源列表与报价查询；为 nil 时不注册行情路由。
+	Market *market.Service
+	// WorkbenchAgent 提供工作台 Agent；为 nil 时不注册 Agent 路由。
+	WorkbenchAgent *workbenchagent.Service
 
 	// AuthStore 供鉴权中间件校验 token_version、状态与角色；为 nil 时只验签。
 	AuthStore middleware.UserStateStore
@@ -106,6 +115,39 @@ func registerAuthRoutes(v1 *gin.RouterGroup, d Deps) {
 	registerModelProviderRoutes(authed, d)
 	registerAdminRoutes(authed, d)
 	registerAuditRoutes(authed, d)
+	registerSimulationRoutes(authed, d)
+	registerMarketRoutes(authed, d)
+	registerWorkbenchAgentRoutes(authed, d)
+}
+
+// registerMarketRoutes 注册行情接口；全部需要登录。
+func registerMarketRoutes(authed *gin.RouterGroup, d Deps) {
+	if d.Market == nil {
+		return
+	}
+	marketHandler := handler.NewMarketHandler(d.Market)
+	authed.GET("/market/sources", marketHandler.Sources)
+	authed.POST("/market/quotes", marketHandler.Quotes)
+}
+
+// registerWorkbenchAgentRoutes 注册工作台 Agent；全部需要登录。
+func registerWorkbenchAgentRoutes(authed *gin.RouterGroup, d Deps) {
+	if d.WorkbenchAgent == nil {
+		return
+	}
+	h := handler.NewWorkbenchAgentHandler(d.WorkbenchAgent)
+	authed.POST("/simulation/agent", h.Run)
+}
+
+// registerSimulationRoutes 注册推演领域接口；全部需要登录。
+func registerSimulationRoutes(authed *gin.RouterGroup, d Deps) {
+	if d.Simulation == nil {
+		return
+	}
+	simulationHandler := handler.NewSimulationHandler(d.Simulation)
+	authed.POST("/simulations/candidates", simulationHandler.Candidates)
+	authed.POST("/simulations/scenarios", simulationHandler.Scenarios)
+	authed.POST("/simulations/runs", simulationHandler.Run)
 }
 
 // registerAccountRoutes 注册登录用户的自助管理接口。

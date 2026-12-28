@@ -143,3 +143,33 @@ var (
 	// ErrProviderModelNotSelected 表示用户尚未选择模型。
 	ErrProviderModelNotSelected = New(30010, "尚未选择模型", http.StatusConflict)
 )
+
+// 推演错误码（5xxxx）。已发布的数值不改（A9）。
+//
+// 版本不可用与规模超限属于请求失败：前者要求用户另开一次运行，后者要求缩小输入，
+// 两者都不能靠重试自愈，所以单独给码而不是折进 ErrBadRequest。
+var (
+	// ErrSimulationSchemaVersionUnsupported 表示请求的输入格式版本不可用。
+	ErrSimulationSchemaVersionUnsupported = New(50001, "输入格式版本不可用，请升级后重试", http.StatusConflict)
+	// ErrSimulationRuleVersionUnsupported 表示请求的规则版本不可用。
+	ErrSimulationRuleVersionUnsupported = New(50002, "规则版本不可用，请使用当前规则重新发起推演", http.StatusConflict)
+	// ErrSimulationBudgetExceeded 表示本次推演的展开或计算规模超过同步接口上限。
+	ErrSimulationBudgetExceeded = New(50003, "本次推演规模超过上限，请缩小日期、档位或方案数量后重试", http.StatusBadRequest)
+	// ErrSimulationCanceled 表示请求已被取消或超时，计算不再继续。
+	ErrSimulationCanceled = New(50004, "推演请求已取消或超时", http.StatusRequestTimeout)
+)
+
+// 行情错误码（5xxxx）。已发布的数值不改（A9）。
+//
+// 超时、限流和上游不可用属于供应商服务错误，前端展示原因后可重试或改用人工输入；
+// 取消表示调用方已断开，不再继续请求上游。
+var (
+	// ErrMarketTimeout 表示行情供应商响应超时。
+	ErrMarketTimeout = New(50005, "行情供应商响应超时，请稍后重试", http.StatusServiceUnavailable)
+	// ErrMarketRateLimited 表示行情供应商限流。
+	ErrMarketRateLimited = New(50006, "行情供应商请求过于频繁，请稍后重试", http.StatusServiceUnavailable)
+	// ErrMarketUpstreamUnavailable 表示行情供应商暂时不可用。
+	ErrMarketUpstreamUnavailable = New(50007, "行情供应商暂时不可用，请稍后重试", http.StatusServiceUnavailable)
+	// ErrMarketCanceled 表示行情请求已被取消或超时。
+	ErrMarketCanceled = New(50008, "行情请求已取消或超时", http.StatusRequestTimeout)
+)
