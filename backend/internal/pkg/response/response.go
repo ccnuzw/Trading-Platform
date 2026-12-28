@@ -49,17 +49,21 @@ func OKPage(c *gin.Context, p Page) {
 	OK(c, p)
 }
 
-// Fail 把错误映射成统一响应并中止后续 handler。
+// Fail 把错误映射成统一响应并中止后续 handler；可选 data 用于保留失败前已完成的结构化结果。
 //
 // 非 errcode 错误一律按 ErrInternal 返回，原始原因不透传给前端（E2）；
 // 业务码写进 context，由日志中间件记一次（E7）。
-func Fail(c *gin.Context, err error) {
+func Fail(c *gin.Context, err error, data ...any) {
 	e := errcode.From(err)
 	c.Set(reqctx.BizCode, e.Code)
 	c.Set(reqctx.BizMsg, e.Msg)
-	c.AbortWithStatusJSON(e.Status, Body{
+	body := Body{
 		Code:      e.Code,
 		Msg:       e.Msg,
 		RequestID: c.GetString(reqctx.RequestID),
-	})
+	}
+	if len(data) > 0 {
+		body.Data = data[0]
+	}
+	c.AbortWithStatusJSON(e.Status, body)
 }

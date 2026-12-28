@@ -13,6 +13,9 @@ const DesignSystemPage = lazy(() =>
   import("@/pages/design-system").then((m) => ({ default: m.DesignSystemPage })),
 );
 const StatusPage = lazy(() => import("@/pages/status").then((m) => ({ default: m.StatusPage })));
+const SimulationPage = lazy(() =>
+  import("@/pages/simulation").then((m) => ({ default: m.SimulationPage })),
+);
 const TrainingPlanningPage = lazy(() =>
   import("@/pages/training-planning").then((m) => ({ default: m.TrainingPlanningPage })),
 );
@@ -59,6 +62,14 @@ export const router = createBrowserRouter([
     element: <AppShell />,
     children: [
       { index: true, element: <OverviewPage /> },
+      {
+        path: "simulation",
+        element: (
+          <RequireAuth>
+            <SimulationPage />
+          </RequireAuth>
+        ),
+      },
       { path: "training", element: <TrainingPlanningPage /> },
       { path: "risk", element: <RiskFrameworkPage /> },
       { path: "design", element: <DesignSystemPage /> },

@@ -2,6 +2,7 @@ import {
   ActivityIcon,
   BookOpenIcon,
   BotIcon,
+  FlaskConicalIcon,
   LayoutDashboardIcon,
   MenuIcon,
   MoreHorizontalIcon,
@@ -29,6 +30,7 @@ import { useAuthStore } from "@/stores/auth";
 /** 一级导航。新增页面时在这里加一项，侧栏与顶栏标题自动跟上。 */
 const NAV = [
   { to: "/", label: "平台概览", icon: LayoutDashboardIcon },
+  { to: "/simulation", label: "推演工作台", icon: FlaskConicalIcon },
   { to: "/training", label: "训练规划", icon: BookOpenIcon },
   { to: "/risk", label: "风险框架", icon: ShieldCheckIcon },
   { to: "/status", label: "运行状态", icon: ActivityIcon },

@@ -25,7 +25,9 @@ Trading Platform 的后端基础服务规则。详细公共规范见 `../docs/st
 - 模型供应商、模型目录和用户模型偏好。
 - 操作审计。
 
-交易模拟领域尚未接入。当前不要新增商品、合约、行情、采购、套保、库存、现金流、风险或评分接口，除非对应设计记录已经确认。
+推演领域已接入首期玉米基差销售推演（`internal/model/simulation`、`internal/service/simulation`、`internal/handler/simulation`）。首期实现范围见 [平台总体设计](../docs/design/平台总体设计/平台总体设计.md) 和 [玉米采购与套保推演](../docs/design/玉米采购与套保推演/玉米采购与套保推演.md)。
+
+行情查询领域已接入服务端适配合同、查询服务与本地固定响应适配器（`internal/model/market`、`internal/service/market`、`internal/handler/market`、`internal/market/fixture`），来源通过 `market.sources` 配置。真实供应商待业务选定后实现同一 `Provider.QueryQuotes` 合同并替换配置，不改推演核心。设计见 [第三方数据与内置 Agent](../docs/design/第三方数据与内置Agent/第三方数据与内置Agent.md)。
 
 ## 目录结构
 
@@ -59,25 +61,9 @@ router → middleware → handler → service → repository / cache → Postgre
 
 ## 业务领域规则
 
-未来新增交易模拟业务时按领域建立子包，避免把多个领域继续堆在技术层根目录。候选领域包括：
+首期推演按一个领域接入，负责校验输入、执行纯计算和比较结果。金额、价格与数量的单位在类型或字段说明中明确。核心计算只读取输入与规则版本，HTTP 适配、网络、持久化和模型调用留在计算边界外。首期同步推演直接接收完整输入，无需添加存储层。
 
-- `simulation`：模拟运行、行动日志和回放。
-- `market`：市场状态、行情因子和事件。
-- `portfolio`：头寸、库存和现金流。
-- `risk`：风险快照、压力测试和保证金。
-- `scenario`：商品、企业画像、场景配置和训练目标。
-- `debrief`：结算、评分和复盘。
-
-领域之间通过 service 层声明接口，由 `internal/initialize/app.go` 注入实现。领域服务不直接 import 另一个领域的 repository 实现。
-
-业务规则必须满足：
-
-- 金额、价格和数量的单位明确写在类型或字段说明中。
-- 核心计算不读取 DOM、网络、系统当前时间或全局随机源。
-- 随机场景保存种子或完整事件序列。
-- 同一初始状态加同一行动日志得到同一模拟结果。
-- HTTP 层、前端和模型输出都不能重复实现核心结算公式。
-- 数据库查询结果不把 `*sql.Rows` 泄漏到 service。
+如后续领域需要跨服务协作，由 service 声明接口并在 `internal/initialize/app.go` 组装。领域服务不得直接依赖其他领域的 repository 实现。数据库查询结果不得把 `*sql.Rows` 泄漏到 service。
 
 ## 硬性规则
 
@@ -120,7 +106,7 @@ router → middleware → handler → service → repository / cache → Postgre
 ### 测试与注释
 
 - 新接口覆盖成功、参数错误和主要业务错误。
-- service 使用 fake repository 做表驱动测试。
+- service 使用表驱动测试，有持久化依赖时使用 fake repository。
 - handler 使用 `httptest` 验证 HTTP 行为。
 - 导出符号使用中文注释并以符号名开头。
 - service 的复杂步骤、降级和错误转换写清原因。
@@ -129,8 +115,8 @@ router → middleware → handler → service → repository / cache → Postgre
 
 1. 在 `docs/design/<主题>/` 写清边界、状态、数据合同、失败条件和分期。
 2. 定义领域模型、单位和状态转移。
-3. 定义迁移与接口，确认用户隔离和幂等要求。
-4. 在对应子包实现 model / repository / service / handler。
+3. 定义接口。需要持久化时再设计迁移、用户隔离和幂等。
+4. 在对应子包实现所需的 model、service、handler 和数据访问。
 5. 在 `initialize/app.go` 注入依赖，在 `router.go` 注册路由。
 6. 先写 service / handler 测试，再完成实现和集成检查。
 7. 更新根 README、backend README 和设计索引。

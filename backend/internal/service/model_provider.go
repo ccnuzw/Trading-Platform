@@ -579,6 +579,7 @@ func (s *ModelProviderService) ClearPreference(ctx context.Context, userID uint6
 
 // ResolveUserModel 按用户偏好解析出可调用的模型；供 Agent 编排层使用。
 func (s *ModelProviderService) ResolveUserModel(ctx context.Context, userID uint64, category string) (*model.Provider, *model.ProviderModel, error) {
+
 	if !model.IsValidModelCategory(category) {
 		return nil, nil, errcode.ErrBadRequest.WithMsg("模型分类不合法")
 	}
@@ -608,6 +609,22 @@ func (s *ModelProviderService) ResolveUserModel(ctx context.Context, userID uint
 		return nil, nil, err
 	}
 	return provider, target, nil
+}
+
+// ResolveAgentModel 返回用户选定且当前可用的文本模型与 Provider。
+func (s *ModelProviderService) ResolveAgentModel(ctx context.Context, userID uint64) (llm.Provider, string, error) {
+	provider, target, err := s.ResolveUserModel(ctx, userID, model.ModelCategoryText)
+	if err != nil {
+		return nil, "", err
+	}
+	transport, err := s.Provider(ctx, provider.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	if target.SupportsTools != nil && !*target.SupportsTools {
+		return nil, "", errcode.ErrProviderModelUnavailable.WithMsg("当前模型不支持工具调用，请更换文本模型")
+	}
+	return transport, target.ModelID, nil
 }
 
 // validatePreference 校验偏好指向的供应商、模型与分类是否仍可用。
