@@ -548,6 +548,15 @@ export interface MissingSpotPrice {
   scenarioNames: string[];
 }
 
+/** 判断文本是否为真实存在的 YYYY-MM-DD 日期。 */
+function validSimulationDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const parsed = new Date(value + "T00:00:00Z");
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 /**
  * 找出一个方案用到的采购日在哪些情景里缺价。
  *
@@ -564,7 +573,9 @@ export function missingSpotPrices(
   startDate: string,
 ): MissingSpotPrice[] {
   const usedDates = strategyAction(strategy)
-    .batches.filter((batch) => batch.tons > 0 && batch.date !== startDate)
+    .batches.filter(
+      (batch) => batch.tons > 0 && batch.date !== startDate && validSimulationDate(batch.date),
+    )
     .map((batch) => batch.date);
   const missing: MissingSpotPrice[] = [];
   for (const date of usedDates) {
@@ -596,7 +607,24 @@ export function participationReason(
   if (!strategy.selected) {
     return "未勾选参与比较";
   }
-  const missing = missingSpotPrices(strategy, draft.scenarios, draft.initialState.startDate);
+  const { startDate, deliveryDeadline } = draft.initialState;
+  const datedBatches = strategyAction(strategy).batches.filter(
+    (batch) => batch.tons > 0 && batch.date !== "",
+  );
+  const beforeStart =
+    startDate === "" ? undefined : datedBatches.find((batch) => batch.date < startDate);
+  if (beforeStart) {
+    return `采购日 ${beforeStart.date} 早于推演起始日 ${startDate}`;
+  }
+  const afterDelivery =
+    deliveryDeadline === ""
+      ? undefined
+      : datedBatches.find((batch) => batch.date > deliveryDeadline);
+  if (afterDelivery) {
+    return `采购日 ${afterDelivery.date} 晚于交付截止日 ${deliveryDeadline}`;
+  }
+
+  const missing = missingSpotPrices(strategy, draft.scenarios, startDate);
   if (missing.length > 0) {
     return missing
       .map((item) => `缺少 ${item.date} 采购价（${item.scenarioNames.join("、")}）`)

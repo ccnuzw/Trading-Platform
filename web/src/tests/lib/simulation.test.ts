@@ -295,19 +295,85 @@ describe("缺价与参与状态", () => {
     ).toEqual([]);
   });
 
-  it("说明候选未参与比较的原因", () => {
+  it("未勾选优先于其他参与状态原因", () => {
     const draft = sampleDraft();
-    expect(participationReason(draft.strategies[1] as SimulationStrategy, draft)).toBeNull();
-
-    const unselected = { ...(draft.strategies[1] as SimulationStrategy), selected: false };
+    const unselected = {
+      ...(draft.strategies[1] as SimulationStrategy),
+      selected: false,
+      batches: [{ date: "2027-05-01", tons: "3500" }],
+    };
     expect(participationReason(unselected, draft)).toBe("未勾选参与比较");
+  });
 
+  it("采购日在起始日前时优先报告起始日约束", () => {
+    const draft = sampleDraft();
+    const candidate = {
+      ...(draft.strategies[1] as SimulationStrategy),
+      batches: [{ date: "2027-02-28", tons: "3500" }],
+    };
+    draft.scenarios[0] = {
+      ...(draft.scenarios[0] as SimulationDraft["scenarios"][number]),
+      futureSpotPrices: [{ date: "2027-02-28", price: null }],
+    };
+
+    expect(participationReason(candidate, draft)).toBe(
+      "采购日 2027-02-28 早于推演起始日 2027-03-01",
+    );
+  });
+
+  it("采购日晚于交付截止时优先报告交付约束", () => {
+    const draft = sampleDraft();
+    draft.initialState.deliveryDeadline = "2027-03-15";
     draft.scenarios[0] = {
       ...(draft.scenarios[0] as SimulationDraft["scenarios"][number]),
       futureSpotPrices: [{ date: "2027-03-30", price: null }],
     };
+
+    expect(participationReason(draft.strategies[1] as SimulationStrategy, draft)).toBe(
+      "采购日 2027-03-30 晚于交付截止日 2027-03-15",
+    );
+  });
+
+  it("合法日期仍按情景报告缺价", () => {
+    const draft = sampleDraft();
+    draft.scenarios[0] = {
+      ...(draft.scenarios[0] as SimulationDraft["scenarios"][number]),
+      futureSpotPrices: [{ date: "2027-03-30", price: null }],
+    };
+
     expect(participationReason(draft.strategies[1] as SimulationStrategy, draft)).toBe(
       "缺少 2027-03-30 采购价（上涨）",
+    );
+  });
+
+  it("空日期、非正吨数和缺少单侧边界不会误报越期", () => {
+    const draft = sampleDraft();
+    draft.initialState.deliveryDeadline = "";
+    const candidate = {
+      ...(draft.strategies[1] as SimulationStrategy),
+      batches: [
+        { date: "", tons: "3500" },
+        { date: "2027-02-28", tons: "0" },
+      ],
+    };
+    expect(participationReason(candidate, draft)).toBeNull();
+
+    draft.initialState.startDate = "";
+    draft.initialState.deliveryDeadline = "2027-04-30";
+    const afterDeadline = {
+      ...candidate,
+      batches: [{ date: "2027-05-01", tons: "3500" }],
+    };
+    expect(participationReason(afterDeadline, draft)).toBe(
+      "采购日 2027-05-01 晚于交付截止日 2027-04-30",
+    );
+
+    const malformedDate = {
+      ...candidate,
+      batches: [{ date: "2027-99-99", tons: "3500" }],
+    };
+    expect(participationReason(malformedDate, draft)).toBe(
+      "采购日 2027-99-99 晚于交付截止日 2027-04-30",
     );
   });
 });
