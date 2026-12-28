@@ -138,6 +138,93 @@ func TestService_QueryQuotes_AvailableMetadata(t *testing.T) {
 	}
 }
 
+// TestService_QueryQuotes_AsOfOnlyBusinessDateUsesBusinessZone 核对仅给查询时点时按东八区推导并回显业务日期。
+func TestService_QueryQuotes_AsOfOnlyBusinessDateUsesBusinessZone(t *testing.T) {
+	cases := []struct {
+		name string
+		asOf string
+		want string
+	}{
+		{"东八区时点", "2027-03-01T15:10:00+08:00", "2027-03-01"},
+		{"调用方日期晚于业务日", "2027-03-02T01:00:00+10:00", "2027-03-01"},
+		{"调用方日期早于业务日", "2027-02-28T23:00:00-10:00", "2027-03-01"},
+		{"调用方跨午夜到下一业务日", "2027-03-01T23:30:00-05:00", "2027-03-02"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := &stubProvider{handler: func(context.Context, marketmodel.ProviderQuery) (marketmodel.ProviderResult, error) {
+				return marketmodel.ProviderResult{Quotes: []marketmodel.ProviderQuote{availableQuote()}}, nil
+			}}
+			svc := newService(provider, 24*time.Hour, time.Second, testClock(t))
+			req := spotQuery(tt.asOf)
+			req.BusinessDate = ""
+			result, err := svc.QueryQuotes(context.Background(), req)
+			if err != nil {
+				t.Fatalf("查询不应失败: %v", err)
+			}
+			if result.BusinessDate != tt.want {
+				t.Fatalf("结果业务日期应为 %s，实际 %q", tt.want, result.BusinessDate)
+			}
+			if result.AsOf != tt.asOf {
+				t.Fatalf("结果查询时点应回显 %s，实际 %q", tt.asOf, result.AsOf)
+			}
+			if got := provider.queries[0].BusinessDate; got != tt.want {
+				t.Fatalf("适配器收到的业务日期应为 %s，实际 %q", tt.want, got)
+			}
+		})
+	}
+}
+
+// TestService_QueryQuotes_CacheFallbackStaysWithinBusinessDate 核对缓存回退按东八区业务日隔离，不跨业务日串价。
+func TestService_QueryQuotes_CacheFallbackStaysWithinBusinessDate(t *testing.T) {
+	quote := availableQuote()
+	quote.Amount = "2470.00"
+	quote.ProviderQuoteID = "q-2"
+	quote.Revision = "spot-20270302-r1"
+	quote.ObservedAt = mustTime(t, "2027-03-02T09:00:00+08:00")
+	quote.AvailableAt = mustTime(t, "2027-03-02T09:05:00+08:00")
+	failing := false
+	provider := &stubProvider{handler: func(context.Context, marketmodel.ProviderQuery) (marketmodel.ProviderResult, error) {
+		if failing {
+			return marketmodel.ProviderResult{}, &marketmodel.ProviderError{Kind: marketmodel.ProviderErrorTimeout}
+		}
+		return marketmodel.ProviderResult{Quotes: []marketmodel.ProviderQuote{quote}}, nil
+	}}
+	clock := func() time.Time { return mustTime(t, "2027-03-02T12:30:00+08:00") }
+	svc := newService(provider, 24*time.Hour, time.Second, clock)
+
+	// 调用方时区日期为 2027-03-01，东八区业务日为 2027-03-02。
+	asOfOnly := spotQuery("2027-03-01T23:30:00-05:00")
+	asOfOnly.BusinessDate = ""
+	first, err := svc.QueryQuotes(context.Background(), asOfOnly)
+	if err != nil {
+		t.Fatalf("首次查询不应失败: %v", err)
+	}
+	if first.BusinessDate != "2027-03-02" || first.Quotes[0].Amount != "2470.00" {
+		t.Fatalf("应按东八区业务日 2027-03-02 返回报价，实际 %+v", first)
+	}
+
+	failing = true
+	prevDay := spotQuery("")
+	prevDay.BusinessDate = "2027-03-01"
+	if _, err := svc.QueryQuotes(context.Background(), prevDay); err == nil {
+		t.Fatalf("前一业务日不应命中 2027-03-02 缓存")
+	} else {
+		wantErrCode(t, err, errcode.ErrMarketTimeout.Code)
+	}
+
+	sameDay := spotQuery("2027-03-02T12:30:00+08:00")
+	sameDay.BusinessDate = ""
+	fallback, err := svc.QueryQuotes(context.Background(), sameDay)
+	if err != nil {
+		t.Fatalf("同一业务日应命中缓存: %v", err)
+	}
+	if fallback.BusinessDate != "2027-03-02" || fallback.Quotes[0].Status != marketmodel.StatusStale ||
+		!fallback.Quotes[0].FromCache || fallback.Quotes[0].Amount != "2470.00" {
+		t.Fatalf("同一业务日应返回缓存报价，实际 %+v", fallback)
+	}
+}
+
 // TestService_QueryQuotes_StaleAndNotYetAvailable 核对时效过期与查询时点尚不可得。
 func TestService_QueryQuotes_StaleAndNotYetAvailable(t *testing.T) {
 	provider := &stubProvider{handler: func(context.Context, marketmodel.ProviderQuery) (marketmodel.ProviderResult, error) {
