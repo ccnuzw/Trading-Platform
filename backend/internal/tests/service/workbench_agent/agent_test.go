@@ -111,6 +111,71 @@ func TestWorkbenchAgent_ProposalDoesNotChangeDraft(t *testing.T) {
 		t.Fatalf("必须保留提案，拒绝伪造 proposal_ref：%+v", response.Tools)
 	}
 }
+func TestWorkbenchAgent_SetPriceProposalPreservesUsageAndAgentTrace(t *testing.T) {
+	calls := 0
+	provider := &fakeLLM{handler: func(req llm.Request) (*llm.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			return &llm.Response{ToolCalls: []llm.ToolCall{call("propose_simulation_changes", `{"selection":"draft","changes":[{"operation":"set_price","field":"spot_start","amount":"2390.00"},{"operation":"set_price","field":"futures_start","amount":"2310.00"},{"operation":"set_price","field":"future_spot","scenario_id":"rise","date":"2027-03-30","amount":"2480.00"},{"operation":"set_price","field":"pricing_futures","scenario_id":"rise","amount":"2460.00"}]}`)}}, nil
+		case 2:
+			ref := lastToolJSON(t, req)["proposal_ref"].(string)
+			return &llm.Response{ToolCalls: []llm.ToolCall{call("run_simulation", `{"selection":"trial","proposal_ref":"`+ref+`"}`)}}, nil
+		case 3:
+			return &llm.Response{ToolCalls: []llm.ToolCall{call("get_simulation_context", `{"selection":"draft"}`)}}, nil
+		default:
+			return &llm.Response{Content: "完成"}, nil
+		}
+	}}
+	input := sampleInput()
+	svc := workbenchagent.NewService(fakeResolver{provider: provider}, nil, simulation.NewService(), nil)
+	response, err := svc.Run(context.Background(), workbenchagent.Request{UserID: 4, Question: "比较四个价格建议", Draft: input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Tools) != 3 || response.Tools[0].Status != "ok" || response.Tools[1].Status != "ok" || response.Tools[2].Status != "ok" {
+		t.Fatalf("提案、试算和草稿读取应成功：%+v", response.Tools)
+	}
+
+	var trial struct {
+		Result simmodel.RunResult `json:"result"`
+	}
+	if err := json.Unmarshal(response.Tools[1].Data, &trial); err != nil {
+		t.Fatal(err)
+	}
+	got := trial.Result.Snapshot.Input
+	assertAgentPrice := func(name string, price simmodel.PriceInput, usage, priceType string) {
+		t.Helper()
+		if price.Usage != usage || price.PriceType != priceType {
+			t.Fatalf("%s 用途或类型错误：%+v", name, price)
+		}
+		if price.Source != simmodel.SourceManual || price.Revision != "agent:set_price" {
+			t.Fatalf("%s 应保留兼容来源并可追溯为 Agent set_price：%+v", name, price)
+		}
+	}
+	assertAgentPrice("spot_start", got.InitialState.SpotStart, simmodel.UsageReference, simmodel.PriceTypeSpotReference)
+	assertAgentPrice("futures_start", got.InitialState.FuturesStart, simmodel.UsageReference, simmodel.PriceTypeFuturesReference)
+	assertAgentPrice("future_spot", *got.Scenarios[0].FutureSpotPrices["2027-03-30"], simmodel.UsageAssumption, simmodel.PriceTypeSpotReference)
+	assertAgentPrice("pricing_futures", *got.Scenarios[0].PricingFutures, simmodel.UsageAssumption, simmodel.PriceTypeFuturesReference)
+
+	contextData := lastToolJSON(t, provider.requests[3])
+	initialState := contextData["initial_state"].(map[string]any)
+	if got := initialState["spot_start"].(map[string]any)["amount"]; got != "2380.00" {
+		t.Fatalf("提案不得修改草稿 spot_start，实际 %v", got)
+	}
+	if got := initialState["futures_start"].(map[string]any)["amount"]; got != "2300.00" {
+		t.Fatalf("提案不得修改草稿 futures_start，实际 %v", got)
+	}
+	scenarios := contextData["scenarios"].([]any)
+	scenario := scenarios[0].(map[string]any)
+	if got := scenario["future_spot_prices"].(map[string]any)["2027-03-30"].(map[string]any)["amount"]; got != "2470.00" {
+		t.Fatalf("提案不得修改草稿 future_spot，实际 %v", got)
+	}
+	if got := scenario["pricing_futures"].(map[string]any)["amount"]; got != "2450.00" {
+		t.Fatalf("提案不得修改草稿 pricing_futures，实际 %v", got)
+	}
+}
+
 func TestWorkbenchAgent_DraftRevisionMismatchRejectsBeforeModelCall(t *testing.T) {
 	provider := testProvider(call("get_simulation_context", `{"selection":"draft"}`))
 	svc := workbenchagent.NewService(fakeResolver{provider: provider}, nil, simulation.NewService(), nil)
@@ -125,6 +190,130 @@ func TestWorkbenchAgent_DraftRevisionMismatchRejectsBeforeModelCall(t *testing.T
 	}
 	if len(provider.requests) != 0 {
 		t.Fatalf("草稿版本冲突不应调用模型，实际调用 %d 次", len(provider.requests))
+	}
+}
+
+func TestWorkbenchAgent_SelectedRunDraftRevisionMismatchRejectsBeforeModelCall(t *testing.T) {
+	provider := testProvider(call("get_simulation_context", `{"selection":"selected_run"}`))
+	input := sampleInput()
+	input.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
+	selectedInput := input
+	selectedInput.DraftRevision++
+	runID, err := simulation.RunIDForInput(selectedInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"question":       "分析已选运行",
+		"draft_revision": input.DraftRevision,
+		"draft":          input,
+		"selected_run": map[string]any{
+			"run_id": runID,
+			"snapshot": map[string]any{
+				"input":        selectedInput,
+				"rule_version": simmodel.RuleVersionCornBasisSaleV1,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req workbenchagent.Request
+	if err := json.Unmarshal(payload, &req); err != nil {
+		t.Fatal(err)
+	}
+	req.UserID = 4
+	svc := workbenchagent.NewService(fakeResolver{provider: provider}, nil, simulation.NewService(), nil)
+	_, err = svc.Run(context.Background(), req)
+	if err == nil {
+		t.Fatal("已选运行快照版本不一致应返回冲突错误")
+	}
+	var businessErr *errcode.Error
+	if !errors.As(err, &businessErr) || businessErr.Code != errcode.ErrConflict.Code {
+		t.Fatalf("应返回冲突错误，实际 %v", err)
+	}
+	if len(provider.requests) != 0 {
+		t.Fatalf("已选运行快照版本冲突不应调用模型，实际调用 %d 次", len(provider.requests))
+	}
+}
+
+func TestWorkbenchAgent_SelectedRunUsesDraftRevisionWhenTopLevelOmitted(t *testing.T) {
+	input := sampleInput()
+	input.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
+	direct, err := simulation.NewService().Run(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"question": "分析已选运行",
+		"draft":    input,
+		"selected_run": map[string]any{
+			"run_id": direct.RunID,
+			"snapshot": map[string]any{
+				"input":        input,
+				"rule_version": direct.Snapshot.RuleVersion,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req workbenchagent.Request
+	if err := json.Unmarshal(payload, &req); err != nil {
+		t.Fatal(err)
+	}
+	req.UserID = 4
+	provider := testProvider(call("get_simulation_context", `{"selection":"selected_run"}`))
+	svc := workbenchagent.NewService(fakeResolver{provider: provider}, nil, simulation.NewService(), nil)
+	response, err := svc.Run(context.Background(), req)
+	if err != nil {
+		t.Fatalf("顶层 draft_revision 省略时应回退草稿版本：%v", err)
+	}
+	if len(response.Tools) != 1 || response.Tools[0].Status != "ok" {
+		t.Fatalf("同版本 selected_run 应通过校验并可读取：%+v", response.Tools)
+	}
+}
+
+func TestWorkbenchAgent_SelectedRunDraftRevisionMismatchWithTopLevelOmittedRejectsBeforeModelCall(t *testing.T) {
+	provider := testProvider(call("get_simulation_context", `{"selection":"selected_run"}`))
+	input := sampleInput()
+	input.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
+	selectedInput := input
+	selectedInput.DraftRevision++
+	runID, err := simulation.RunIDForInput(selectedInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"question": "分析已选运行",
+		"draft":    input,
+		"selected_run": map[string]any{
+			"run_id": runID,
+			"snapshot": map[string]any{
+				"input":        selectedInput,
+				"rule_version": simmodel.RuleVersionCornBasisSaleV1,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req workbenchagent.Request
+	if err := json.Unmarshal(payload, &req); err != nil {
+		t.Fatal(err)
+	}
+	req.UserID = 4
+	svc := workbenchagent.NewService(fakeResolver{provider: provider}, nil, simulation.NewService(), nil)
+	_, err = svc.Run(context.Background(), req)
+	if err == nil {
+		t.Fatal("顶层 draft_revision 省略时，真实快照版本不一致仍应返回冲突错误")
+	}
+	var businessErr *errcode.Error
+	if !errors.As(err, &businessErr) || businessErr.Code != errcode.ErrConflict.Code {
+		t.Fatalf("应返回冲突错误，实际 %v", err)
+	}
+	if len(provider.requests) != 0 {
+		t.Fatalf("已选运行快照版本冲突不应调用模型，实际调用 %d 次", len(provider.requests))
 	}
 }
 
@@ -198,6 +387,78 @@ func TestWorkbenchAgent_SelectedRunIDMustMatchSnapshot(t *testing.T) {
 	if len(provider.requests) != 0 {
 		t.Fatalf("run_id 校验失败不应调用模型，实际调用 %d 次", len(provider.requests))
 	}
+}
+
+func assertSelectedRunContextMatches(t *testing.T, data []byte, direct *simmodel.RunResult, draftRevision int) {
+	t.Helper()
+	var got struct {
+		RunID           string                    `json:"run_id"`
+		DraftRevision   int                       `json:"draft_revision"`
+		RuleVersion     string                    `json:"rule_version"`
+		ScenarioResults []simmodel.ScenarioResult `json:"scenario_results"`
+		InitialState    any                       `json:"initial_state"`
+		Scenarios       any                       `json:"scenarios"`
+		Strategies      any                       `json:"strategies"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.RunID != direct.RunID || got.DraftRevision != draftRevision || got.RuleVersion != direct.Snapshot.RuleVersion {
+		t.Fatalf("已选运行摘要标识不一致：%+v", got)
+	}
+	if got.InitialState != nil || got.Scenarios != nil || got.Strategies != nil {
+		t.Fatalf("已选运行上下文不应再只返回输入：%s", data)
+	}
+	assertSimulationResultsMatch(t, simmodel.RunResult{ScenarioResults: got.ScenarioResults}, simmodel.RunResult{ScenarioResults: direct.ScenarioResults})
+	for i := range direct.ScenarioResults {
+		for j := range direct.ScenarioResults[i].Entries {
+			gotEntry := got.ScenarioResults[i].Entries[j]
+			wantEntry := direct.ScenarioResults[i].Entries[j]
+			if gotEntry.Breakdown != nil && (gotEntry.Breakdown.HedgeLots != wantEntry.Breakdown.HedgeLots || gotEntry.Breakdown.HedgePnL != wantEntry.Breakdown.HedgePnL || gotEntry.Breakdown.TotalPurchaseCost != wantEntry.Breakdown.TotalPurchaseCost) {
+				t.Fatalf("金额或套保手数不一致：%+v / %+v", gotEntry.Breakdown, wantEntry.Breakdown)
+			}
+		}
+	}
+}
+
+func TestWorkbenchAgent_SelectedRunContextReturnsServerComputedResult(t *testing.T) {
+	input := sampleInput()
+	input.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
+	input.Strategies = append(input.Strategies, simmodel.Strategy{ID: "B", Name: "超量套保", PurchaseBatches: []simmodel.PurchaseBatch{{Date: "2027-03-01", Tons: 7000}}, TargetHedgeTons: 11000})
+	direct, err := simulation.NewService().Run(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"question":       "分析已选运行",
+		"draft_revision": input.DraftRevision,
+		"draft":          input,
+		"selected_run": map[string]any{
+			"run_id": direct.RunID,
+			"snapshot": map[string]any{
+				"input":        input,
+				"rule_version": direct.Snapshot.RuleVersion,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req workbenchagent.Request
+	if err := json.Unmarshal(payload, &req); err != nil {
+		t.Fatal(err)
+	}
+	req.UserID = 4
+	provider := testProvider(call("get_simulation_context", `{"selection":"selected_run"}`))
+	svc := workbenchagent.NewService(fakeResolver{provider: provider}, nil, simulation.NewService(), nil)
+	response, err := svc.Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Tools[0].Status != "ok" {
+		t.Fatalf("读取已选运行应成功：%+v", response.Tools[0])
+	}
+	assertSelectedRunContextMatches(t, response.Tools[0].Data, direct, input.DraftRevision)
 }
 
 func TestWorkbenchAgent_ModelFailureIsReturned(t *testing.T) {
