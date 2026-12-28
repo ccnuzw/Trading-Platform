@@ -29,11 +29,6 @@ const (
 	unitFenPerKgID   = "fen_per_kg"
 )
 
-// fixedZone 返回固定响应使用的时区：东八区。
-func fixedZone() *time.Location {
-	return time.FixedZone("CST", 8*60*60)
-}
-
 // futuresSymbols 是平台期货合约到供应商代码的显式映射。
 func futuresSymbols() map[string]string {
 	return map[string]string{
@@ -140,13 +135,7 @@ func matchesSpotScope(item marketmodel.QueryItem) bool {
 
 // resolveBusinessDate 返回请求的业务日期；未提供时按东八区从查询时点推导。
 func resolveBusinessDate(query marketmodel.ProviderQuery) string {
-	if query.BusinessDate != "" {
-		return query.BusinessDate
-	}
-	if query.AsOf.IsZero() {
-		return ""
-	}
-	return query.AsOf.In(fixedZone()).Format(dateLayout)
+	return marketmodel.ResolveBusinessDate(query.BusinessDate, query.AsOf)
 }
 
 // selectObservation 选出业务日期匹配且查询时点已可得的最新一条观测。
@@ -266,7 +255,7 @@ func buildObservations() map[observationKey][]observation {
 	data := make(map[observationKey][]observation)
 	add := func(symbol, priceType, day, raw, unit string, hour, minute int, quoteID, revision string) {
 		key := observationKey{symbol: symbol, priceType: priceType, businessDay: day}
-		dayStart, err := time.ParseInLocation(dateLayout, day, fixedZone())
+		dayStart, err := time.ParseInLocation(dateLayout, day, marketmodel.BusinessLocation())
 		if err != nil {
 			return
 		}

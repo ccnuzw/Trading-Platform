@@ -102,12 +102,29 @@ func TestFixture_MissingAndUnmappable(t *testing.T) {
 // TestFixture_DeriveBusinessDateFromAsOf 核对只给查询时点时按东八区推导业务日期。
 func TestFixture_DeriveBusinessDateFromAsOf(t *testing.T) {
 	adapter := fixture.New()
-	result, err := adapter.QueryQuotes(context.Background(), queryAt(t, "", "2027-03-01T15:10:00+08:00",
-		[]marketmodel.QueryItem{{Instrument: "corn", PriceType: marketmodel.PriceTypeSpotQuote, Region: "吉林", QuoteBasis: "含税到厂"}}))
-	if err != nil {
-		t.Fatalf("查询不应失败: %v", err)
+	item := marketmodel.QueryItem{Instrument: "corn", PriceType: marketmodel.PriceTypeSpotQuote, Region: "吉林", QuoteBasis: "含税到厂"}
+	cases := []struct {
+		name       string
+		asOf       string
+		wantStatus string
+		wantAmount string
+	}{
+		{"东八区时点", "2027-03-01T15:10:00+08:00", marketmodel.StatusAvailable, "2380.00"},
+		{"调用方日期晚于业务日", "2027-03-02T01:00:00+10:00", marketmodel.StatusAvailable, "2380.00"},
+		{"调用方日期早于业务日", "2027-02-28T23:00:00-10:00", marketmodel.StatusAvailable, "2380.00"},
+		{"东八区尚无已可得报价", "2027-02-28T23:30:00-05:00", marketmodel.StatusMissing, ""},
+		{"东八区下一业务日无报价", "2027-03-01T23:30:00-05:00", marketmodel.StatusMissing, ""},
 	}
-	if result.Quotes[0].Status != marketmodel.StatusAvailable || result.Quotes[0].Amount != "2380.00" {
-		t.Fatalf("应按 2027-03-01 返回现货报价，实际 %+v", result.Quotes[0])
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := adapter.QueryQuotes(context.Background(), queryAt(t, "", tt.asOf, []marketmodel.QueryItem{item}))
+			if err != nil {
+				t.Fatalf("查询不应失败: %v", err)
+			}
+			quote := result.Quotes[0]
+			if quote.Status != tt.wantStatus || quote.Amount != tt.wantAmount {
+				t.Fatalf("状态/金额应为 %s/%s，实际 %+v", tt.wantStatus, tt.wantAmount, quote)
+			}
+		})
 	}
 }

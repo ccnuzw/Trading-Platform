@@ -185,7 +185,7 @@ type QueryResult struct {
 	SourceName string `json:"source_name"`
 	// AsOf 是规范化后的查询时点。
 	AsOf string `json:"as_of,omitempty"`
-	// BusinessDate 是请求的业务日期。
+	// BusinessDate 是本次查询的业务日期；仅提供 AsOf 时按东八区从 AsOf 推导。
 	BusinessDate string `json:"business_date,omitempty"`
 	// FallbackReason 表示本次结果因上游失败回退了缓存。
 	FallbackReason string `json:"fallback_reason,omitempty"`
@@ -195,8 +195,8 @@ type QueryResult struct {
 
 // ProviderQuery 是服务层交给适配器的查询参数。
 //
-// AsOf 为零值表示请求没有提供查询时点；BusinessDate 为空时由适配器按来源口径
-// 从 AsOf 推导业务日期。适配器只负责映射、转换与错误翻译。
+// AsOf 为零值表示请求没有提供查询时点；BusinessDate 为空时由适配器按
+// ResolveBusinessDate 的业务日规则从 AsOf 推导。适配器只负责映射、转换与错误翻译。
 type ProviderQuery struct {
 	// DataSourceID 是来源标识。
 	DataSourceID string

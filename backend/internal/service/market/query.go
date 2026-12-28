@@ -84,6 +84,11 @@ func validateQueryTime(businessDate, asOf string) (queryParams, error) {
 	}
 	params.asOf = parsed
 	params.hasAsOf = true
+	// 仅提供查询时点时，按与适配器一致的业务日规则解析业务日期，
+	// 供缓存键、适配器查询参数与结果回显共用，避免调用方时区导致跨业务日串价。
+	if params.businessDate == "" {
+		params.businessDate = marketmodel.ResolveBusinessDate("", parsed)
+	}
 	return params, nil
 }
 
@@ -411,14 +416,10 @@ func formatAsOf(params queryParams) string {
 	return params.asOf.Format(time.RFC3339)
 }
 
-// cacheKey 构造缓存键：包含数据源、业务日期与报价口径。
+// cacheKey 构造缓存键：包含数据源、已解析的业务日期与报价口径。
 func (s *Service) cacheKey(sourceID string, params queryParams, item marketmodel.QueryItem) string {
-	day := params.businessDate
-	if day == "" && params.hasAsOf {
-		day = params.asOf.Format(dateLayout)
-	}
 	return strings.Join([]string{
-		sourceID, day, item.Instrument, item.PriceType, item.Region, item.QuoteBasis,
+		sourceID, params.businessDate, item.Instrument, item.PriceType, item.Region, item.QuoteBasis,
 	}, "|")
 }
 
