@@ -203,6 +203,29 @@ export function createEmptyDraft(): SimulationDraft {
   };
 }
 
+/** 新案例所需的前端输入状态。 */
+export interface FreshSimulationCase {
+  /** 空白推演草稿。 */
+  draft: SimulationDraft;
+  /** 空白候选生成档位。 */
+  tierInput: SimulationTierInput;
+  /** 新案例从草稿修订 v1 开始。 */
+  draftRevision: number;
+}
+
+/**
+ * 创建下一案例的干净输入状态。
+ *
+ * @returns 空草稿、空候选档位与初始修订号
+ */
+export function createFreshSimulationCase(): FreshSimulationCase {
+  return {
+    draft: createEmptyDraft(),
+    tierInput: createEmptyTierInput(),
+    draftRevision: 1,
+  };
+}
+
 /**
  * 新建一个空情景：参与比较，点价日与价格待填。
  *
@@ -751,6 +774,26 @@ export function selectResultRun(records: SimulationRunRecord[]): SimulationRunRe
 
 /** 结果与当前草稿的关系：没有结果、对应当前草稿，或对应上一版本。 */
 export type RunFreshness = "none" | "current" | "stale";
+
+/**
+ * 生成结果版本与当前草稿版本的可读对应关系。
+ *
+ * @param resultRevision 结果对应的草稿版本；没有结果时为 null
+ * @param currentDraftRevision 当前草稿版本
+ * @returns 面向用户的版本对应文案
+ */
+export function runRevisionText(
+  resultRevision: number | null,
+  currentDraftRevision: number,
+): string {
+  if (resultRevision === null) {
+    return `当前草稿 v${currentDraftRevision} · 尚无结果`;
+  }
+  if (resultRevision === currentDraftRevision) {
+    return `当前草稿 v${currentDraftRevision} · 结果来自 v${resultRevision}`;
+  }
+  return `当前草稿 v${currentDraftRevision} · 结果来自 v${resultRevision} · 结果已过期`;
+}
 
 /**
  * 判断展示中的结果是否对应当前草稿。

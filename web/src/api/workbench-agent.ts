@@ -12,10 +12,11 @@ export interface AgentToolResult {
   data?: unknown;
   /** 安全的失败提示。 */
   error?: string;
-  /** 失败类别：参数、引用、超时、上游或预算。 */
+  /** 失败类别：参数、引用、冲突、超时、上游或预算。 */
   errorType?:
     | "invalid_arguments"
     | "reference_unavailable"
+    | "conflict"
     | "timeout"
     | "upstream_unavailable"
     | "budget_exceeded";
@@ -66,6 +67,7 @@ function isAgentErrorType(
   return (
     value === "invalid_arguments" ||
     value === "reference_unavailable" ||
+    value === "conflict" ||
     value === "timeout" ||
     value === "upstream_unavailable" ||
     value === "budget_exceeded"
