@@ -23,6 +23,10 @@ import {
   type SimulationTierInput,
 } from "@/api/simulation";
 import { AnalysisSection } from "@/components/simulation/analysis-section";
+import {
+  AgentLoadingStatus,
+  AgentToolSummaryCard,
+} from "@/components/simulation/agent-tool-summary";
 import { InitialStateSection } from "@/components/simulation/initial-state-section";
 import { MarketSection } from "@/components/simulation/market-section";
 import { ResultSection } from "@/components/simulation/result-section";
@@ -590,6 +594,7 @@ export function SimulationPage() {
           >
             {agentState === "loading" ? "分析中…" : "询问 Agent"}
           </Button>
+          <AgentLoadingStatus loading={agentState === "loading"} />
           {agentState === "error" && (
             <p role="alert" className="text-sm text-destructive">
               {agentError} 可调整问题后重试，或直接运行工作台推演。
@@ -639,34 +644,7 @@ export function SimulationPage() {
               <p className="whitespace-pre-wrap text-sm">{agentResponse.answer}</p>
               <p className="text-xs text-muted-foreground">模型：{agentResponse.model}</p>
               {agentResponse.tools.map((tool, index) => (
-                <div
-                  key={`${tool.name}-${index}`}
-                  className="rounded-lg border border-border p-3 text-sm"
-                >
-                  <p className="font-medium">
-                    {tool.name} · {tool.status === "ok" ? `${tool.durationMs} ms` : tool.error}
-                  </p>
-                  {tool.changes.length > 0 && (
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      变化：{tool.changes.join("；")}
-                    </p>
-                  )}
-                  {tool.runId && (
-                    <p className="mt-1 text-xs">
-                      run_id：<code>{tool.runId}</code>
-                    </p>
-                  )}
-                  {tool.ruleVersion && (
-                    <p className="mt-1 text-xs">
-                      rule_version：<code>{tool.ruleVersion}</code>
-                    </p>
-                  )}
-                  {tool.data !== undefined && (
-                    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words text-xs">
-                      {JSON.stringify(tool.data, null, 2)}
-                    </pre>
-                  )}
-                </div>
+                <AgentToolSummaryCard key={`${tool.name}-${index}`} tool={tool} />
               ))}
             </div>
           )}
