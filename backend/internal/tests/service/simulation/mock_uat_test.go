@@ -196,13 +196,13 @@ func assertMockUATOrder(t *testing.T, service *simulation.Service, order mockUAT
 	if err != nil {
 		t.Fatalf("Run() error: %v", err)
 	}
-	wantRunIDs := map[string]string{
-		"MOCK-CORN-01": "run_8409c21b32cb3109e8c260e83cb07781",
-		"MOCK-CORN-02": "run_65b35eba66d2bab8bf03a8f5c143550d",
-		"MOCK-CORN-03": "run_9b7aaebd04e1d1f5e36cb7d1aab34d29",
+	wantSnapshotIDs := map[string]string{
+		"MOCK-CORN-01": "snapshot_8409c21b32cb3109e8c260e83cb07781",
+		"MOCK-CORN-02": "snapshot_65b35eba66d2bab8bf03a8f5c143550d",
+		"MOCK-CORN-03": "snapshot_9b7aaebd04e1d1f5e36cb7d1aab34d29",
 	}
-	if result.RunID != wantRunIDs[order.MockID] || result.Snapshot.RuleVersion != simmodel.RuleVersionCornBasisSaleV1 {
-		t.Fatalf("run identity or rule version mismatch: run=%q want=%q rule=%q", result.RunID, wantRunIDs[order.MockID], result.Snapshot.RuleVersion)
+	if result.RunID == "" || result.SnapshotID != wantSnapshotIDs[order.MockID] || result.Snapshot.RuleVersion != simmodel.RuleVersionCornBasisSaleV1 {
+		t.Fatalf("run/snapshot identity or rule version mismatch: run=%q snapshot=%q want=%q rule=%q", result.RunID, result.SnapshotID, wantSnapshotIDs[order.MockID], result.Snapshot.RuleVersion)
 	}
 	for _, expected := range order.Expected {
 		entry := findMockUATEntry(t, result, expected.ScenarioID, expected.StrategyID)

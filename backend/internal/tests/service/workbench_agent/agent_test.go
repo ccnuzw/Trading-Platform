@@ -199,7 +199,7 @@ func TestWorkbenchAgent_SelectedRunDraftRevisionMismatchRejectsBeforeModelCall(t
 	input.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
 	selectedInput := input
 	selectedInput.DraftRevision++
-	runID, err := simulation.RunIDForInput(selectedInput)
+	direct, err := simulation.NewService().Run(context.Background(), selectedInput)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,8 @@ func TestWorkbenchAgent_SelectedRunDraftRevisionMismatchRejectsBeforeModelCall(t
 		"draft_revision": input.DraftRevision,
 		"draft":          input,
 		"selected_run": map[string]any{
-			"run_id": runID,
+			"run_id":      direct.RunID,
+			"snapshot_id": direct.SnapshotID,
 			"snapshot": map[string]any{
 				"input":        selectedInput,
 				"rule_version": simmodel.RuleVersionCornBasisSaleV1,
@@ -248,7 +249,8 @@ func TestWorkbenchAgent_SelectedRunUsesDraftRevisionWhenTopLevelOmitted(t *testi
 		"question": "分析已选运行",
 		"draft":    input,
 		"selected_run": map[string]any{
-			"run_id": direct.RunID,
+			"run_id":      direct.RunID,
+			"snapshot_id": direct.SnapshotID,
 			"snapshot": map[string]any{
 				"input":        input,
 				"rule_version": direct.Snapshot.RuleVersion,
@@ -280,7 +282,7 @@ func TestWorkbenchAgent_SelectedRunDraftRevisionMismatchWithTopLevelOmittedRejec
 	input.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
 	selectedInput := input
 	selectedInput.DraftRevision++
-	runID, err := simulation.RunIDForInput(selectedInput)
+	direct, err := simulation.NewService().Run(context.Background(), selectedInput)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +290,8 @@ func TestWorkbenchAgent_SelectedRunDraftRevisionMismatchWithTopLevelOmittedRejec
 		"question": "分析已选运行",
 		"draft":    input,
 		"selected_run": map[string]any{
-			"run_id": runID,
+			"run_id":      direct.RunID,
+			"snapshot_id": direct.SnapshotID,
 			"snapshot": map[string]any{
 				"input":        selectedInput,
 				"rule_version": simmodel.RuleVersionCornBasisSaleV1,
@@ -351,7 +354,7 @@ func TestWorkbenchAgent_ProposalDoesNotMutateDraftSnapshot(t *testing.T) {
 	}
 }
 
-func TestWorkbenchAgent_SelectedRunIDMustMatchSnapshot(t *testing.T) {
+func TestWorkbenchAgent_SelectedRunSnapshotIDMustMatchSnapshot(t *testing.T) {
 	provider := testProvider(call("get_simulation_context", `{"selection":"selected_run"}`))
 	input := sampleInput()
 	input.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
@@ -360,7 +363,8 @@ func TestWorkbenchAgent_SelectedRunIDMustMatchSnapshot(t *testing.T) {
 		"draft_revision": input.DraftRevision,
 		"draft":          input,
 		"selected_run": map[string]any{
-			"run_id": "run_forged",
+			"run_id":      "run_opaque",
+			"snapshot_id": "snapshot_forged",
 			"snapshot": map[string]any{
 				"input":        input,
 				"rule_version": simmodel.RuleVersionCornBasisSaleV1,
@@ -378,14 +382,14 @@ func TestWorkbenchAgent_SelectedRunIDMustMatchSnapshot(t *testing.T) {
 	svc := workbenchagent.NewService(fakeResolver{provider: provider}, nil, simulation.NewService(), nil)
 	_, err = svc.Run(context.Background(), req)
 	if err == nil {
-		t.Fatal("伪造 run_id 应被拒绝")
+		t.Fatal("伪造 snapshot_id 应被拒绝")
 	}
 	var businessErr *errcode.Error
 	if !errors.As(err, &businessErr) || businessErr.Code != errcode.ErrBadRequest.Code {
 		t.Fatalf("应返回请求错误，实际 %v", err)
 	}
 	if len(provider.requests) != 0 {
-		t.Fatalf("run_id 校验失败不应调用模型，实际调用 %d 次", len(provider.requests))
+		t.Fatalf("snapshot_id 校验失败不应调用模型，实际调用 %d 次", len(provider.requests))
 	}
 }
 
@@ -393,6 +397,7 @@ func assertSelectedRunContextMatches(t *testing.T, data []byte, direct *simmodel
 	t.Helper()
 	var got struct {
 		RunID           string                    `json:"run_id"`
+		SnapshotID      string                    `json:"snapshot_id"`
 		DraftRevision   int                       `json:"draft_revision"`
 		RuleVersion     string                    `json:"rule_version"`
 		ScenarioResults []simmodel.ScenarioResult `json:"scenario_results"`
@@ -403,7 +408,7 @@ func assertSelectedRunContextMatches(t *testing.T, data []byte, direct *simmodel
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.RunID != direct.RunID || got.DraftRevision != draftRevision || got.RuleVersion != direct.Snapshot.RuleVersion {
+	if got.RunID != direct.RunID || got.SnapshotID != direct.SnapshotID || got.DraftRevision != draftRevision || got.RuleVersion != direct.Snapshot.RuleVersion {
 		t.Fatalf("已选运行摘要标识不一致：%+v", got)
 	}
 	if got.InitialState != nil || got.Scenarios != nil || got.Strategies != nil {
@@ -434,7 +439,8 @@ func TestWorkbenchAgent_SelectedRunContextReturnsServerComputedResult(t *testing
 		"draft_revision": input.DraftRevision,
 		"draft":          input,
 		"selected_run": map[string]any{
-			"run_id": direct.RunID,
+			"run_id":      direct.RunID,
+			"snapshot_id": direct.SnapshotID,
 			"snapshot": map[string]any{
 				"input":        input,
 				"rule_version": direct.Snapshot.RuleVersion,
@@ -659,14 +665,78 @@ func TestWorkbenchAgent_RunMatchesWorkbenchSnapshot(t *testing.T) {
 	}
 	var data struct {
 		RunID       string             `json:"run_id"`
+		SnapshotID  string             `json:"snapshot_id"`
 		RuleVersion string             `json:"rule_version"`
 		Result      simmodel.RunResult `json:"result"`
 	}
 	if err := json.Unmarshal(response.Tools[0].Data, &data); err != nil {
 		t.Fatal(err)
 	}
-	if data.RunID != direct.RunID || data.RuleVersion != direct.Snapshot.RuleVersion {
-		t.Fatalf("run_id/rule_version 未绑定同一快照：%+v / %+v", data, direct.Snapshot)
+	if data.RunID == direct.RunID || data.SnapshotID != direct.SnapshotID || data.RuleVersion != direct.Snapshot.RuleVersion {
+		t.Fatalf("新 run_id、snapshot_id/rule_version 未按运行与快照语义返回：%+v / %+v", data, direct)
 	}
 	assertSimulationResultsMatch(t, data.Result, *direct)
+}
+
+// TestWorkbenchAgent_SelectedRunRerunKeepsSnapshot 验收已选运行复算生成新 run_id 并保留快照关联。
+func TestWorkbenchAgent_SelectedRunRerunKeepsSnapshot(t *testing.T) {
+	input := sampleInput()
+	direct, err := simulation.NewService().Run(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := testProvider(call("run_simulation", `{"selection":"selected_run"}`))
+	svc := workbenchagent.NewService(fakeResolver{provider: provider}, nil, simulation.NewService(), nil)
+	payload, err := json.Marshal(map[string]any{
+		"question":       "按已选运行重算",
+		"draft_revision": input.DraftRevision,
+		"draft":          input,
+		"selected_run": map[string]any{
+			"run_id":      direct.RunID,
+			"snapshot_id": direct.SnapshotID,
+			"snapshot": map[string]any{
+				"input":        direct.Snapshot.Input,
+				"rule_version": direct.Snapshot.RuleVersion,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req workbenchagent.Request
+	if err := json.Unmarshal(payload, &req); err != nil {
+		t.Fatal(err)
+	}
+	req.UserID = 1
+	response, err := svc.Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Tools) != 1 || response.Tools[0].Status != "ok" {
+		t.Fatalf("selected_run 重算应成功：%+v", response.Tools)
+	}
+	var result struct {
+		RunID       string             `json:"run_id"`
+		SnapshotID  string             `json:"snapshot_id"`
+		BaseRunID   string             `json:"base_run_id"`
+		RuleVersion string             `json:"rule_version"`
+		Result      simmodel.RunResult `json:"result"`
+	}
+	if err := json.Unmarshal(response.Tools[0].Data, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.RunID == "" || result.RunID == direct.RunID {
+		t.Fatalf("重算必须生成新的 run_id，旧=%q 新=%q", direct.RunID, result.RunID)
+	}
+	if result.SnapshotID != direct.SnapshotID || result.BaseRunID != direct.RunID {
+		t.Fatalf("重算必须保持快照指纹并关联原运行：got=%+v old=%+v", result, direct)
+	}
+	if result.Result.RunID != result.RunID || result.Result.SnapshotID != result.SnapshotID || result.RuleVersion != direct.Snapshot.RuleVersion {
+		t.Fatalf("工具封装与重算结果身份/规则不一致：got=%+v", result)
+	}
+	if !reflect.DeepEqual(result.Result.ScenarioResults, direct.ScenarioResults) ||
+		!reflect.DeepEqual(result.Result.StrategySummaries, direct.StrategySummaries) ||
+		!reflect.DeepEqual(result.Result.SwitchPointResult, direct.SwitchPointResult) {
+		t.Fatalf("selected_run 重算的金额、状态、排序、汇总或切换点有差异：got=%+v want=%+v", result.Result, direct)
+	}
 }

@@ -62,7 +62,7 @@ func TestWorkbenchAgentHandler_SelectedRunRevisionMismatchRejectsBeforeModelCall
 	input.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
 	selectedInput := input
 	selectedInput.DraftRevision++
-	runID, err := simulation.RunIDForInput(selectedInput)
+	direct, err := simulation.NewService().Run(context.Background(), selectedInput)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,8 @@ func TestWorkbenchAgentHandler_SelectedRunRevisionMismatchRejectsBeforeModelCall
 		"draft_revision": input.DraftRevision,
 		"draft":          input,
 		"selected_run": map[string]any{
-			"run_id": runID,
+			"run_id":      direct.RunID,
+			"snapshot_id": direct.SnapshotID,
 			"snapshot": map[string]any{
 				"input":        selectedInput,
 				"rule_version": simmodel.RuleVersionCornBasisSaleV1,
