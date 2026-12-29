@@ -104,8 +104,10 @@ type Issue struct {
 
 // RunResult 是一次运行的完整结果。
 type RunResult struct {
-	// RunID 是本次运行的标识，只用于关联结果，不用于跨会话取数。
+	// RunID 是本次运行的唯一标识，只用于关联这一轮结果，不用于跨会话取数。
 	RunID string `json:"run_id"`
+	// SnapshotID 是规范化输入快照与规则版本的确定性指纹；相同快照复算保持一致。
+	SnapshotID string `json:"snapshot_id"`
 	// Snapshot 是本次运行实际使用的输入快照。
 	Snapshot RunSnapshot `json:"snapshot"`
 	// ScenarioResults 按提交顺序返回每个情景的结果。

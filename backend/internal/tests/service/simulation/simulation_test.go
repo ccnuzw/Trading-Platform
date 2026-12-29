@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -1397,7 +1398,7 @@ func TestService_Run_Budget(t *testing.T) {
 	wantErrCode(t, err, errcode.ErrSimulationCanceled.Code)
 }
 
-// TestService_Run_Deterministic 覆盖同一快照与规则版本重算结果一致。
+// TestService_Run_Deterministic 覆盖同一快照复算生成不同运行标识，但快照、规则与全部计算结果一致。
 func TestService_Run_Deterministic(t *testing.T) {
 	svc := simulation.NewService()
 	first, err := svc.Run(context.Background(), runRequest())
@@ -1405,22 +1406,20 @@ func TestService_Run_Deterministic(t *testing.T) {
 	second, err := svc.Run(context.Background(), runRequest())
 	wantErrCode(t, err, 0)
 
-	if first.RunID != second.RunID {
-		t.Fatalf("同一快照应得到同一运行标识：%s 与 %s", first.RunID, second.RunID)
+	if first.RunID == second.RunID {
+		t.Fatalf("同一快照两次运行应生成不同运行标识：%s", first.RunID)
 	}
-	for index := range first.ScenarioResults {
-		left := first.ScenarioResults[index]
-		right := second.ScenarioResults[index]
-		for position := range left.Entries {
-			leftEntry := left.Entries[position]
-			rightEntry := right.Entries[position]
-			if leftEntry.StrategyID != rightEntry.StrategyID || leftEntry.Status != rightEntry.Status {
-				t.Fatalf("重算后的顺序或状态不一致：%+v 与 %+v", leftEntry, rightEntry)
-			}
-			if leftEntry.Breakdown != nil && leftEntry.Breakdown.GrossProfit != rightEntry.Breakdown.GrossProfit {
-				t.Fatalf("重算后的毛利不一致：%s 与 %s", leftEntry.Breakdown.GrossProfit, rightEntry.Breakdown.GrossProfit)
-			}
-		}
+	if first.SnapshotID == "" || first.SnapshotID != second.SnapshotID {
+		t.Fatalf("同一快照应得到相同快照指纹：%s 与 %s", first.SnapshotID, second.SnapshotID)
+	}
+	if first.Snapshot.RuleVersion != second.Snapshot.RuleVersion {
+		t.Fatalf("同一快照复算规则版本应一致：%s 与 %s", first.Snapshot.RuleVersion, second.Snapshot.RuleVersion)
+	}
+	if !reflect.DeepEqual(first.ScenarioResults, second.ScenarioResults) {
+		t.Fatalf("同一快照复算的金额、状态和排序应完全一致：%+v / %+v", first.ScenarioResults, second.ScenarioResults)
+	}
+	if !reflect.DeepEqual(first.StrategySummaries, second.StrategySummaries) || !reflect.DeepEqual(first.SwitchPointResult, second.SwitchPointResult) {
+		t.Fatalf("同一快照复算的汇总与切换点应完全一致：%+v / %+v", first, second)
 	}
 }
 

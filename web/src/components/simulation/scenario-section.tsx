@@ -10,9 +10,12 @@ import {
   expandSimulationScenarios,
   type ScenarioChangeField,
   type SimulationDraft,
+  type SimulationExpansionInput,
   type SimulationPrice,
   type SimulationScenario,
+  type SimulationScenarioExpansion,
   type SimulationSpotPrice,
+  type SimulationVariationInput,
 } from "@/api/simulation";
 import { PriceSourceTag, SimulationField } from "@/components/simulation/field";
 import { Button } from "@/components/ui/button";
@@ -43,6 +46,74 @@ interface VariationDraft {
 /** 新建一个空的变体编辑块。 */
 function emptyVariation(): VariationDraft {
   return { name: "", changes: [{ field: "future_spot", date: "", delta: "" }] };
+}
+
+/** 把变体编辑态整理成可提交的显式变化列表。 */
+function usableVariations(variations: VariationDraft[]): SimulationVariationInput[] {
+  return variations
+    .map((item) => ({
+      name: item.name.trim(),
+      changes: item.changes
+        .map((change) => ({ ...change, date: change.date.trim(), delta: change.delta.trim() }))
+        .filter((change) => change.date !== "" && change.delta !== ""),
+    }))
+    .filter((item) => item.name !== "" && item.changes.length > 0);
+}
+
+/** 展开请求完成后仍然对应当前草稿时可提交的结果。 */
+interface CurrentExpansionAttempt {
+  status: "current";
+  nextDraft: SimulationDraft;
+}
+
+/** 展开请求等待期间输入发生变化时的废弃结果。 */
+interface StaleExpansionAttempt {
+  status: "stale";
+  message: string;
+}
+
+type ExpansionAttempt = CurrentExpansionAttempt | StaleExpansionAttempt;
+
+/** 当前可用于判断旧响应是否仍然有效的完整展开上下文。 */
+interface ExpansionContext {
+  draft: SimulationDraft;
+  input: SimulationExpansionInput;
+}
+
+/**
+ * 用请求发起时的完整输入快照执行展开，并只为仍匹配当前输入的响应生成新草稿。
+ *
+ * 导出用于组件级异步回归测试；调用方仍负责把 nextDraft 写回 React 状态。
+ */
+async function expandScenarioDraft(
+  input: SimulationExpansionInput,
+  getCurrentContext: () => ExpansionContext | null,
+  expand: (
+    input: SimulationExpansionInput,
+  ) => Promise<SimulationScenarioExpansion> = expandSimulationScenarios,
+): Promise<ExpansionAttempt> {
+  const requestInput = structuredClone(input);
+  const requestVersion = JSON.stringify(requestInput);
+  const result = await expand(requestInput);
+  const current = getCurrentContext();
+
+  if (current === null || JSON.stringify(current.input) !== requestVersion) {
+    return {
+      status: "stale",
+      message: "展开所用的初始状态、基准情景或变体在请求期间已变化，请重新展开",
+    };
+  }
+
+  const existing = current.draft.scenarios.map((item) => item.id);
+  const added = result.scenarios.map((item) => ({
+    ...item,
+    id: uniqueId(item.id, existing),
+  }));
+
+  return {
+    status: "current",
+    nextDraft: { ...current.draft, scenarios: [...current.draft.scenarios, ...added] },
+  };
 }
 
 /** 把价格文本包成「人工假设」价格：情景里的未来价一律是假设。 */
@@ -218,9 +289,13 @@ export function ScenarioSection({ draft, onChange }: ScenarioSectionProps) {
   const [error, setError] = useState("");
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const variationsRef = useRef(variations);
+  variationsRef.current = variations;
 
   const scenarios = draft.scenarios;
   const baseScenario = scenarios.find((item) => item.id === baseId) ?? scenarios[0] ?? null;
+  const baseScenarioRef = useRef(baseScenario);
+  baseScenarioRef.current = baseScenario;
 
   const setScenarios = (next: SimulationScenario[]) => onChange({ ...draft, scenarios: next });
 
@@ -258,40 +333,39 @@ export function ScenarioSection({ draft, onChange }: ScenarioSectionProps) {
       setError("先载入或新增一个基准情景");
       return;
     }
-    const usable = variations
-      .map((item) => ({
-        name: item.name.trim(),
-        changes: item.changes
-          .map((change) => ({ ...change, date: change.date.trim(), delta: change.delta.trim() }))
-          .filter((change) => change.date !== "" && change.delta !== ""),
-      }))
-      .filter((item) => item.name !== "" && item.changes.length > 0);
+    const usable = usableVariations(variations);
     if (usable.length === 0) {
       setError("每个变体都要有名称和至少一项价格变化");
       return;
     }
     setLoading(true);
     setError("");
-    const sourceScenario = baseScenario;
+    const requestInput: SimulationExpansionInput = {
+      initialState: draft.initialState,
+      baseScenario,
+      variations: usable,
+    };
     try {
-      const result = await expandSimulationScenarios({
-        initialState: draft.initialState,
-        baseScenario,
-        variations: usable,
+      const attempt = await expandScenarioDraft(requestInput, () => {
+        const currentBase = baseScenarioRef.current;
+        if (!currentBase) {
+          return null;
+        }
+        const currentDraft = draftRef.current;
+        return {
+          draft: currentDraft,
+          input: {
+            initialState: currentDraft.initialState,
+            baseScenario: currentBase,
+            variations: usableVariations(variationsRef.current),
+          },
+        };
       });
-      const currentDraft = draftRef.current;
-      const currentBase = currentDraft.scenarios.find((item) => item.id === sourceScenario.id);
-      if (currentBase !== sourceScenario) {
-        setError("基准情景在展开期间已变化，请重新展开");
+      if (attempt.status === "stale") {
+        setError(attempt.message);
         return;
       }
-      const currentScenarios = currentDraft.scenarios;
-      const existing = currentScenarios.map((item) => item.id);
-      const added = result.scenarios.map((item) => ({
-        ...item,
-        id: uniqueId(item.id, existing),
-      }));
-      onChange({ ...currentDraft, scenarios: [...currentScenarios, ...added] });
+      onChange(attempt.nextDraft);
       setVariations([emptyVariation()]);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "情景展开失败，请稍后重试");

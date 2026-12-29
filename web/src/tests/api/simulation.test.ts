@@ -308,6 +308,7 @@ describe("runSimulation", () => {
     stubPost(
       {
         run_id: "run_0123456789abcdef",
+        snapshot_id: "snapshot_0123456789abcdef",
         snapshot: {
           schema_version: 1,
           rule_version: "corn_basis_sale_v1",
@@ -481,6 +482,7 @@ describe("runSimulation", () => {
     expect(bodies[0]).not.toHaveProperty("rule_version");
 
     expect(outcome.runId).toBe("run_0123456789abcdef");
+    expect(outcome.snapshotId).toBe("snapshot_0123456789abcdef");
     expect(outcome.ruleVersion).toBe("corn_basis_sale_v1");
     expect(outcome.schemaVersion).toBe(1);
     expect(outcome.strategyAliases).toEqual({ B2: "B" });
@@ -507,6 +509,31 @@ describe("runSimulation", () => {
     expect(outcome.switchPoint?.status).toBe("crossing");
     expect(outcome.switchPoint?.tiePrice).toBe("2230.00");
     expect(outcome.switchPoint?.belowStrategyId).toBe("B");
+  });
+
+  it("缺失 snapshot_id 时映射为空字符串", async () => {
+    stubPost({
+      run_id: "run_without_snapshot_id",
+      snapshot: {
+        schema_version: 1,
+        rule_version: "corn_basis_sale_v1",
+        input: {
+          schema_version: 1,
+          draft_revision: 3,
+          case_type: "corn_basis_sale",
+          rule_version: "corn_basis_sale_v1",
+          initial_state: backendInitialState,
+          scenarios: [backendRiseScenario],
+          strategies: [backendStrategyA],
+        },
+      },
+      scenario_results: [],
+      strategy_summaries: [],
+    });
+
+    const outcome = await runSimulation(input);
+
+    expect(outcome.snapshotId).toBe("");
   });
 
   it("按快照复算时显式携带规则版本", async () => {

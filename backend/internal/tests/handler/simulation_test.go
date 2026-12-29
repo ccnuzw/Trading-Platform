@@ -122,6 +122,7 @@ type runResponse struct {
 	Msg  string `json:"msg"`
 	Data struct {
 		RunID             string             `json:"run_id"`
+		SnapshotID        string             `json:"snapshot_id"`
 		ScenarioResults   []scenarioResult   `json:"scenario_results"`
 		StrategySummaries []summaryResult    `json:"strategy_summaries"`
 		SwitchPointResult *switchPointResult `json:"switch_point_result"`
@@ -223,8 +224,8 @@ func TestSimulationHandler_Run(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("响应不是合法 JSON：%v", err)
 	}
-	if body.Code != 0 || body.Data.RunID == "" {
-		t.Fatalf("响应应带成功码与运行标识：%+v", body)
+	if body.Code != 0 || body.Data.RunID == "" || body.Data.SnapshotID == "" {
+		t.Fatalf("响应应带成功码、运行标识与快照指纹：%+v", body)
 	}
 	if len(body.Data.ScenarioResults) != 2 {
 		t.Fatalf("应返回 2 个情景结果，实际 %d", len(body.Data.ScenarioResults))

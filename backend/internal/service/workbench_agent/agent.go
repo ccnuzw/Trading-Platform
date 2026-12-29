@@ -102,8 +102,9 @@ func NewServiceWithClock(models ModelResolver, quotes *market.Service, runs *sim
 }
 
 type selectedRunInput struct {
-	RunID    string `json:"run_id"`
-	Snapshot struct {
+	RunID      string `json:"run_id"`
+	SnapshotID string `json:"snapshot_id"`
+	Snapshot   struct {
 		Input       simmodel.RunRequest `json:"input"`
 		RuleVersion string              `json:"rule_version"`
 	} `json:"snapshot"`
@@ -198,14 +199,17 @@ func selectedRun(input *selectedRunInput) (*simmodel.RunResult, error) {
 		return nil, errcode.ErrBadRequest.WithMsg("已选运行规则版本与输入快照不匹配")
 	}
 	selectedInput.RuleVersion = selectedRuleVersion
-	canonicalRunID, err := simulation.RunIDForInput(selectedInput)
+	canonicalSnapshotID, err := simulation.SnapshotIDForInput(selectedInput)
 	if err != nil {
 		return nil, err
 	}
-	if input.RunID == "" || input.RunID != canonicalRunID {
-		return nil, errcode.ErrBadRequest.WithMsg("已选运行标识与输入快照不匹配")
+	if input.RunID == "" {
+		return nil, errcode.ErrBadRequest.WithMsg("已选运行缺少运行标识")
 	}
-	return &simmodel.RunResult{RunID: canonicalRunID, Snapshot: simmodel.RunSnapshot{Input: selectedInput, RuleVersion: selectedInput.RuleVersion}}, nil
+	if input.SnapshotID == "" || input.SnapshotID != canonicalSnapshotID {
+		return nil, errcode.ErrBadRequest.WithMsg("已选运行快照指纹与输入快照不匹配")
+	}
+	return &simmodel.RunResult{RunID: input.RunID, SnapshotID: canonicalSnapshotID, Snapshot: simmodel.RunSnapshot{Input: selectedInput, RuleVersion: selectedInput.RuleVersion}}, nil
 }
 
 func (s *Service) runConversation(ctx context.Context, req Request, provider llm.Provider, modelID string, state *runContext) (*Response, error) {
@@ -330,14 +334,13 @@ func (s *Service) executeContextTool(ctx context.Context, state *runContext, raw
 	if err != nil {
 		return nil, err
 	}
-	if result.RunID != state.selected.RunID {
-		return nil, errcode.ErrConflict.WithMsg("已选运行复算结果与运行标识不一致，请刷新后重试")
+	if result.SnapshotID != state.selected.SnapshotID {
+		return nil, errcode.ErrConflict.WithMsg("已选运行复算快照指纹不一致，请刷新后重试")
 	}
-	state.selected = result
-	state.base = result
 	return encode(map[string]any{
 		"draft_revision":   result.Snapshot.Input.DraftRevision,
-		"run_id":           result.RunID,
+		"run_id":           state.selected.RunID,
+		"snapshot_id":      state.selected.SnapshotID,
 		"rule_version":     result.Snapshot.RuleVersion,
 		"scenario_results": result.ScenarioResults,
 	}), nil
@@ -411,10 +414,10 @@ func (s *Service) executeRunTool(ctx context.Context, state *runContext, raw str
 	if err != nil {
 		return nil, err
 	}
-	if args.Selection == "selected_run" && result.RunID != baseRunID {
-		return nil, errcode.ErrConflict.WithMsg("已选运行复算结果与运行标识不一致，请刷新后重试")
+	if args.Selection == "selected_run" && state.selected != nil && result.SnapshotID != state.selected.SnapshotID {
+		return nil, errcode.ErrConflict.WithMsg("已选运行复算快照指纹不一致，请刷新后重试")
 	}
-	return encode(map[string]any{"run_id": result.RunID, "base_run_id": baseRunID, "draft_revision": result.Snapshot.Input.DraftRevision, "changes": changes, "rule_version": result.Snapshot.RuleVersion, "result": result}), nil
+	return encode(map[string]any{"run_id": result.RunID, "snapshot_id": result.SnapshotID, "base_run_id": baseRunID, "draft_revision": result.Snapshot.Input.DraftRevision, "changes": changes, "rule_version": result.Snapshot.RuleVersion, "result": result}), nil
 }
 
 func selectRunInput(state *runContext, args runArgs) (simmodel.RunRequest, []string, string, error) {

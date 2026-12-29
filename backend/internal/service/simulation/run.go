@@ -2,6 +2,7 @@ package simulation
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -43,10 +44,15 @@ func (s *Service) Run(ctx context.Context, req simmodel.RunRequest) (*simmodel.R
 	if plan.switchPlan != nil {
 		result.SwitchPointResult = analyzeSwitchPoint(plan)
 	}
-	runID, err := runID(result.Snapshot)
+	snapshotID, err := snapshotID(result.Snapshot)
 	if err != nil {
 		return nil, err
 	}
+	runID, err := newRunID()
+	if err != nil {
+		return nil, err
+	}
+	result.SnapshotID = snapshotID
 	result.RunID = runID
 	return result, nil
 }
@@ -515,26 +521,42 @@ func buildSnapshot(plan *runPlan) simmodel.RunSnapshot {
 	}
 }
 
-// RunIDForInput 返回当前规则下输入快照的规范运行 ID。
+// SnapshotIDForInput 返回当前规则下规范化输入快照的确定性指纹。
 //
-// 该方法只校验、规范化请求并计算快照哈希，不执行情景 × 方案计算；Agent 用它核对客户端携带的已选运行标识。
-func RunIDForInput(input simmodel.RunRequest) (string, error) {
+// 该方法只校验、规范化请求并计算快照哈希，不执行情景 × 方案计算；Agent 用它核对客户端携带的已选运行快照。
+func SnapshotIDForInput(input simmodel.RunRequest) (string, error) {
 	plan, err := prepareRun(input)
 	if err != nil {
 		return "", err
 	}
-	return runID(buildSnapshot(plan))
+	return snapshotID(buildSnapshot(plan))
 }
 
-// runID 由快照内容派生。
+// RunIDForInput 校验输入后生成一次独立运行标识。
 //
-// 用内容哈希而不是随机数或时间戳：核心计算不碰随机与时钟，同一快照与规则版本重算
-// 得到同一个标识，复算结果可以直接对账。
-func runID(snapshot simmodel.RunSnapshot) (string, error) {
+// 保留该入口兼容既有调用；运行标识不再由快照内容派生。需要校验快照一致性时使用 SnapshotIDForInput。
+func RunIDForInput(input simmodel.RunRequest) (string, error) {
+	if _, err := prepareRun(input); err != nil {
+		return "", err
+	}
+	return newRunID()
+}
+
+// snapshotID 由规范化快照内容派生；相同快照与规则版本始终得到相同指纹。
+func snapshotID(snapshot simmodel.RunSnapshot) (string, error) {
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		return "", fmt.Errorf("序列化运行快照失败: %w", err)
 	}
 	sum := sha256.Sum256(payload)
-	return "run_" + hex.EncodeToString(sum[:16]), nil
+	return "snapshot_" + hex.EncodeToString(sum[:16]), nil
+}
+
+// newRunID 为每次实际运行生成独立标识；运行标识不承载快照内容语义。
+func newRunID() (string, error) {
+	var bytes [16]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		return "", fmt.Errorf("生成运行标识失败: %w", err)
+	}
+	return "run_" + hex.EncodeToString(bytes[:]), nil
 }

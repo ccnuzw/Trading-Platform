@@ -476,8 +476,10 @@ export interface SimulationSwitchPointOutcome {
 
 /** 一次运行的完整结果。 */
 export interface SimulationRunOutcome {
-  /** 运行标识，只用于关联结果。 */
+  /** 运行标识，只用于关联这一轮结果。 */
   runId: string;
+  /** 规范化输入快照与规则版本的确定性指纹。 */
+  snapshotId?: string;
   /** 本次实际执行的规则版本。 */
   ruleVersion: string;
   /** 本次实际执行的输入格式版本。 */
@@ -680,6 +682,7 @@ interface BackendRunSnapshot {
 /** 后端运行结果。 */
 interface BackendRunResult {
   run_id: string;
+  snapshot_id: string;
   snapshot: BackendRunSnapshot;
   scenario_results?: BackendScenarioResult[];
   strategy_summaries?: BackendStrategySummary[];
@@ -1393,6 +1396,7 @@ export async function runSimulation(input: SimulationRunInput): Promise<Simulati
   const snapshot = raw.snapshot ?? ({} as Partial<BackendRunSnapshot>);
   return {
     runId: raw.run_id ?? "",
+    snapshotId: raw.snapshot_id ?? "",
     ruleVersion: snapshot.rule_version ?? "",
     schemaVersion: snapshot.schema_version ?? SIMULATION_SCHEMA_VERSION,
     submitted: mapRunInput(snapshot.input ?? ({} as BackendRunRequest)),

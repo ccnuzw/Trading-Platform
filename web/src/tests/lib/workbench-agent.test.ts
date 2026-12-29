@@ -28,7 +28,21 @@ describe("工作台 Agent 请求状态", () => {
 
   it("HTTP 请求失败时仍保留本次错误 envelope 的已完成工具结果", () => {
     const partial = response("");
-    partial.tools = [{ name: "get_simulation_context", status: "ok", durationMs: 3, changes: [] }];
+    partial.tools = [
+      {
+        name: "get_simulation_context",
+        status: "ok",
+        durationMs: 3,
+        changes: [],
+        summary: {
+          kind: "context",
+          draftRevision: 1,
+          scenarioCount: 0,
+          strategyCount: 0,
+          scenarios: [],
+        },
+      },
+    ];
     const records = applyWorkbenchAgentError(
       appendWorkbenchAgentRun([], 1, "问题"),
       1,

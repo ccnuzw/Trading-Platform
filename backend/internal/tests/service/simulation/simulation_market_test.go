@@ -110,8 +110,11 @@ func TestService_Run_MixedSourcesAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("按原快照复算不应失败: %v", err)
 	}
-	if replay.RunID != result.RunID {
-		t.Fatalf("原快照与规则版本复算应得到相同运行标识，实际 %s vs %s", replay.RunID, result.RunID)
+	if replay.RunID == result.RunID {
+		t.Fatalf("原快照复算应生成新的运行标识，实际均为 %s", result.RunID)
+	}
+	if replay.SnapshotID != result.SnapshotID {
+		t.Fatalf("原快照与规则版本复算应得到相同快照指纹，实际 %s vs %s", replay.SnapshotID, result.SnapshotID)
 	}
 	replayB := entryOf(t, replay, "rise", "B")
 	if replayB.Breakdown == nil || replayB.Breakdown.GrossProfit != "250000.00" {

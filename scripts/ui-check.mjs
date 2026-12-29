@@ -11,7 +11,8 @@
  *   UI_CHECK_TOKEN=<登录令牌> node scripts/ui-check.mjs    # 额外体检需要登录的页面
  *
  * 认证页：设置 UI_CHECK_TOKEN 后，脚本会把令牌写入 localStorage（键 trading-platform.auth.token）
- * 并把 /profile 纳入默认路线；不设置时只量公开页。
+ * 并把 /profile、/simulation 纳入默认路线；不设置时只量公开页。
+ * 认证页需要后端可达（/profile 依赖当前用户资料接口），令牌失效会跳转登录页并按失败处理。
  *
  * Playwright 不进项目依赖（要下浏览器，太重）。一次性准备：
  *   mkdir -p /tmp/pw && cd /tmp/pw && bun add playwright && bunx playwright install chromium
@@ -23,6 +24,7 @@
  *   - 页面横向溢出：documentElement.scrollWidth > clientWidth → 失败（V6）
  *   - 元素真溢出：overflow-x 为 visible 且内容更宽 → 失败（V4、V6）
  *   - 设计截断：nowrap + ellipsis 且有内容被切 → 提示（不是错，但要人看一眼是否该截）
+ *   - 主内容区没有文本：只剩外壳或骨架屏（如未登录 / 资料未加载）→ 失败，避免假绿
  */
 
 import { createRequire } from "node:module";
@@ -32,8 +34,11 @@ import { pathToFileURL } from "node:url";
 const BASE = process.env.UI_CHECK_URL ?? "http://localhost:5173";
 const AUTH_TOKEN = process.env.UI_CHECK_TOKEN ?? "";
 const DEFAULT_ROUTES = "/,/training,/risk,/status,/design,/login";
+// 需要登录才能看的默认路线：设置令牌后一并纳入，未设置时不量
+const AUTH_ROUTES = ["/profile", "/simulation"];
 const ROUTES = (
-  process.env.UI_CHECK_ROUTES ?? (AUTH_TOKEN ? `${DEFAULT_ROUTES},/profile` : DEFAULT_ROUTES)
+  process.env.UI_CHECK_ROUTES ??
+  (AUTH_TOKEN ? `${DEFAULT_ROUTES},${AUTH_ROUTES.join(",")}` : DEFAULT_ROUTES)
 ).split(",");
 const REDUCED_MOTION = process.env.UI_CHECK_REDUCED_MOTION === "1";
 const WIDTHS = (process.env.UI_CHECK_WIDTHS ?? "375,768,1280")
@@ -120,7 +125,10 @@ function collect() {
 
     const rgb = text.match(/rgba?\(([^)]+)\)/);
     if (rgb) {
-      const parts = rgb[1].split(/[,/ ]+/).filter(Boolean).map((p) => Number.parseFloat(p));
+      const parts = rgb[1]
+        .split(/[,/ ]+/)
+        .filter(Boolean)
+        .map((p) => Number.parseFloat(p));
       return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
     }
 
@@ -140,7 +148,10 @@ function collect() {
 
     const oklch = text.match(/oklch\(([^)]+)\)/);
     if (oklch) {
-      const parts = oklch[1].split(/[\/ ]+/).filter(Boolean).map((p) => Number.parseFloat(p));
+      const parts = oklch[1]
+        .split(/[\/ ]+/)
+        .filter(Boolean)
+        .map((p) => Number.parseFloat(p));
       const alpha = oklch[1].includes("/") && parts.length > 3 ? parts[3] : 1;
       const l = parts[0] > 1 ? parts[0] / 100 : parts[0]; // 支持 0-100 的百分比写法
       const rgbValue = oklchToRgb(l, parts[1] || 0, parts[2] || 0);
@@ -149,14 +160,20 @@ function collect() {
 
     const oklab = text.match(/oklab\(([^)]+)\)/);
     if (oklab) {
-      const parts = oklab[1].split(/[\/ ]+/).filter(Boolean).map((p) => Number.parseFloat(p));
+      const parts = oklab[1]
+        .split(/[\/ ]+/)
+        .filter(Boolean)
+        .map((p) => Number.parseFloat(p));
       const alpha = oklab[1].includes("/") && parts.length > 3 ? parts[3] : 1;
       return { ...oklabToRgb(parts[0], parts[1] || 0, parts[2] || 0), a: alpha };
     }
 
     const srgb = text.match(/color\(srgb\s+([^)]+)\)/);
     if (srgb) {
-      const parts = srgb[1].split(/[\/ ]+/).filter(Boolean).map((p) => Number.parseFloat(p));
+      const parts = srgb[1]
+        .split(/[\/ ]+/)
+        .filter(Boolean)
+        .map((p) => Number.parseFloat(p));
       return {
         r: parts[0] * 255,
         g: parts[1] * 255,
@@ -198,13 +215,17 @@ function collect() {
   const truncated = [];
   // 量到的文本节点数：为 0 说明页面根本没渲染出来，此时的「全部通过」是假绿
   let measured = 0;
+  // 只数主内容区的文本节点：外壳（导航 / 页脚）始终有字，不能证明页面本身画出来了
+  let measuredInMain = 0;
+  const main = document.querySelector("main");
   // 最低对比度：只报告违规不够 —— 全绿时也要能看出「到底算过没有」
   let minRatio = Infinity;
   let minRatioText = "";
 
   for (const el of document.querySelectorAll("*")) {
     const style = getComputedStyle(el);
-    if (style.display === "inline" || style.visibility === "hidden" || style.opacity === "0") continue;
+    if (style.display === "inline" || style.visibility === "hidden" || style.opacity === "0")
+      continue;
 
     const ownText = [...el.childNodes]
       .filter((n) => n.nodeType === Node.TEXT_NODE)
@@ -215,6 +236,7 @@ function collect() {
     const rect = el.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) continue;
     measured += 1;
+    if (main && main.contains(el)) measuredInMain += 1;
 
     // ---- 对比度 ----
     const fg = parseColor(style.color);
@@ -238,7 +260,9 @@ function collect() {
           min,
           color: style.color,
           size: style.fontSize,
-          selector: el.tagName.toLowerCase() + (el.className ? `.${String(el.className).split(" ")[0]}` : ""),
+          selector:
+            el.tagName.toLowerCase() +
+            (el.className ? `.${String(el.className).split(" ")[0]}` : ""),
         });
       }
     }
@@ -248,7 +272,8 @@ function collect() {
     const visible = style.overflowX === "visible";
     if (overflowsX && visible) {
       overflow.push({
-        selector: el.tagName.toLowerCase() + (el.className ? `.${String(el.className).split(" ")[0]}` : ""),
+        selector:
+          el.tagName.toLowerCase() + (el.className ? `.${String(el.className).split(" ")[0]}` : ""),
         text: ownText.slice(0, 24),
         delta: el.scrollWidth - el.clientWidth,
       });
@@ -259,7 +284,8 @@ function collect() {
     const ellipsis = style.textOverflow === "ellipsis";
     if (overflowsX && nowrap && ellipsis) {
       truncated.push({
-        selector: el.tagName.toLowerCase() + (el.className ? `.${String(el.className).split(" ")[0]}` : ""),
+        selector:
+          el.tagName.toLowerCase() + (el.className ? `.${String(el.className).split(" ")[0]}` : ""),
         text: ownText.slice(0, 24),
         delta: el.scrollWidth - el.clientWidth,
       });
@@ -275,6 +301,7 @@ function collect() {
       clientWidth: document.documentElement.clientWidth,
     },
     measured,
+    measuredInMain,
     unparsed,
     unparsedSamples,
     minRatio: Number.isFinite(minRatio) ? Number(minRatio.toFixed(2)) : null,
@@ -309,6 +336,11 @@ function report(title, lines) {
  * 取 8：纯色板 / 图表演示页的文本本来就少，但空白页连 8 个都到不了。
  */
 const MIN_TEXT_NODES = 8;
+/**
+ * 主内容区至少要有 1 个文本元素。
+ * 外壳的导航与页脚始终有字，认证页拿不到资料时主内容区只剩骨架屏，不能算页面画出来了。
+ */
+const MIN_MAIN_TEXT_NODES = 1;
 
 const pw = await loadPlaywright();
 const browser = await pw.chromium.launch();
@@ -317,8 +349,9 @@ let failed = 0;
 let hinted = 0;
 console.log(`体检目标：${BASE}`);
 console.log(`路线：${ROUTES.join(" ")}；宽度：${WIDTHS.join(" / ")}`);
-if (ROUTES.includes("/profile") && !AUTH_TOKEN) {
-  console.log("提示：/profile 需要登录，请设置 UI_CHECK_TOKEN");
+const missingAuthRoutes = ROUTES.filter((route) => AUTH_ROUTES.includes(route));
+if (missingAuthRoutes.length > 0 && !AUTH_TOKEN) {
+  console.log(`提示：${missingAuthRoutes.join("、")} 需要登录，请设置 UI_CHECK_TOKEN`);
 }
 if (REDUCED_MOTION) console.log("动效偏好：reduce（模拟系统「减少动态效果」）");
 
@@ -367,12 +400,15 @@ for (const width of WIDTHS) {
       );
 
       // 先确认这页真的画出来了：量到的文本元素过少时，下面的「无问题」没有意义。
-      // 只在亮色那一轮报一次，避免同一件事打印两遍。
-      if (result.measured < MIN_TEXT_NODES) {
+      // 主内容区也单独看：认证页拿不到资料时只剩余外壳，不能靠导航和页脚的文字蒙混通过。
+      // 每个主题各自计入失败，日志只在亮色那一轮打印一次，避免重复。
+      if (result.measured < MIN_TEXT_NODES || result.measuredInMain < MIN_MAIN_TEXT_NODES) {
         if (theme === "light") {
-          console.log(`  只量到 ${result.measured} 个文本元素，页面可能是空白的 —— 这次结果不算通过`);
-          failed += 1;
+          console.log(
+            `  只量到 ${result.measured} 个文本元素（主内容区 ${result.measuredInMain} 个），页面可能是空白、仍在加载或未登录 —— 这次结果不算通过`,
+          );
         }
+        failed += 1;
         continue;
       }
 
@@ -381,18 +417,21 @@ for (const width of WIDTHS) {
         contrastLines,
       );
       if (result.unparsed > 0) {
-        console.log(
-          `  有颜色没解析出来：${result.unparsedSamples.join(" | ")}`,
-        );
+        console.log(`  有颜色没解析出来：${result.unparsedSamples.join(" | ")}`);
         failed += 1;
       }
       failed += report(`${theme} 横向溢出`, overflowLines);
 
       if (theme === "light") {
-        hinted += report("设计截断（提示）", result.truncated.map((item) => `切掉 ${item.delta}px「${item.text}」 @ ${item.selector}`));
+        hinted += report(
+          "设计截断（提示）",
+          result.truncated.map((item) => `切掉 ${item.delta}px「${item.text}」 @ ${item.selector}`),
+        );
         const pageOverflow = result.pageOverflow.scrollWidth - result.pageOverflow.clientWidth;
         if (pageOverflow > 1) {
-          console.log(`  页面横向溢出：${pageOverflow}px（scrollWidth ${result.pageOverflow.scrollWidth} > clientWidth ${result.pageOverflow.clientWidth}）`);
+          console.log(
+            `  页面横向溢出：${pageOverflow}px（scrollWidth ${result.pageOverflow.scrollWidth} > clientWidth ${result.pageOverflow.clientWidth}）`,
+          );
           failed += 1;
         }
       }
