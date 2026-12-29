@@ -21,7 +21,8 @@ import {
   failureText,
   formatAmount,
   formatInteger,
-  formatSignedAmount,
+  formatSignedYuanAmount,
+  formatYuanAmount,
   sourceLabel,
   summarizeSwitchPoint,
   usageLabel,
@@ -43,11 +44,12 @@ const SELECT_CLASS =
 
 /** 计算限制：首期规则与未计入项，属于事实说明而不是操作指引。 */
 const LIMITS = [
-  "采购批次按策略指定日期执行，采购价不插值、不取邻近日期。",
-  "套保在起点建仓、在客户点价日全部平仓，手数按合约乘数向下取整。",
-  "未覆盖销售吨数 = 销售吨数 − 套保手数 × 合约乘数。",
-  "运费、仓储、损耗、交易手续费、资金成本和额外税费调整未计入。",
-  "首期整笔均未点价，不含分批点价、移仓与已有期货头寸。",
+  "采购与销售相关价格、合同基差和已采成本统一按含税口径输入，不做税口径转换。",
+  "成交即视为已采；买入采购合同即默认用于本销售合同交付，数量按合同成交数量。",
+  "采购价、点价价与套保节点价格必须显式输入，不插值、不猜价、不自动取邻近日期。",
+  "套保可按实际建平仓节点记录；移仓拆成旧合约平仓与新合约开仓，损益连续累计。",
+  "预计毛利 = 销售收入 − 全部采购成本 + 套保损益；不计运费、仓储、损耗、手续费、滑点、保证金、资金成本、质量扣款或其他费用调整。",
+  "金额结果按完整精度计算，业务展示和验收最终四舍五入到人民币元。",
 ];
 
 /** 一个数值项：标签、数值与单位。 */
@@ -87,13 +89,21 @@ function Breakdown({
       </p>
       <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 lg:grid-cols-[repeat(4,minmax(0,1fr))]">
         <Stat label="销售单价" value={formatAmount(breakdown.saleUnitPrice)} unit="元/吨" />
-        <Stat label="销售收入" value={formatAmount(breakdown.saleRevenue)} unit="元" />
-        <Stat label="已采购成本" value={formatAmount(breakdown.purchasedCost)} unit="元" />
-        <Stat label="新增采购成本" value={formatAmount(breakdown.plannedPurchaseCost)} unit="元" />
-        <Stat label="总采购成本" value={formatAmount(breakdown.totalPurchaseCost)} unit="元" />
+        <Stat label="销售收入" value={formatYuanAmount(breakdown.saleRevenue)} unit="元" />
+        <Stat label="已成交采购成本" value={formatYuanAmount(breakdown.purchasedCost)} unit="元" />
+        <Stat
+          label="新增采购成本"
+          value={formatYuanAmount(breakdown.plannedPurchaseCost)}
+          unit="元"
+        />
+        <Stat
+          label="全部采购成本"
+          value={formatYuanAmount(breakdown.totalPurchaseCost)}
+          unit="元"
+        />
         <Stat label="套保手数" value={formatInteger(breakdown.hedgeLots)} unit="手" />
-        <Stat label="套保损益" value={formatSignedAmount(breakdown.hedgePnl)} unit="元" />
-        <Stat label="预计毛利" value={formatAmount(breakdown.grossProfit)} unit="元" />
+        <Stat label="套保损益" value={formatSignedYuanAmount(breakdown.hedgePnl)} unit="元" />
+        <Stat label="预计毛利" value={formatYuanAmount(breakdown.grossProfit)} unit="元" />
         <Stat label="未覆盖销售吨数" value={formatInteger(breakdown.uncoveredTons)} unit="吨" />
       </div>
 
@@ -109,23 +119,43 @@ function Breakdown({
                 <span aria-hidden>×</span>
                 <span className="tabular-nums">{formatAmount(item.price)} 元/吨</span>
                 <span aria-hidden>=</span>
-                <span className="tabular-nums">{formatAmount(item.cost)} 元</span>
+                <span className="tabular-nums">{formatYuanAmount(item.cost)} 元</span>
               </li>
             ))}
           </ul>
         )}
-        <p className="flex flex-wrap items-center gap-1.5">
-          <span>套保 {breakdown.hedge.contractCode || "—"}</span>
-          <span className="tabular-nums">
-            {formatInteger(breakdown.hedge.lots)} 手 · 覆盖{" "}
-            {formatInteger(breakdown.hedge.coveredTons)} 吨
-          </span>
-          <span className="tabular-nums">
-            {breakdown.hedge.openDate} {formatAmount(breakdown.hedge.openReferencePrice)} 元/吨 开仓
-            →{breakdown.hedge.closeDate} {formatAmount(breakdown.hedge.closeReferencePrice)} 元/吨
-            平仓
-          </span>
-        </p>
+        {breakdown.hedge.actions.length > 0 ? (
+          <ul className="flex flex-col gap-1" aria-label="套保节点明细">
+            {breakdown.hedge.actions.map((action, index) => (
+              <li
+                key={`${action.date}-${action.contractCode}-${index}`}
+                className="flex flex-wrap gap-1.5"
+              >
+                <span>{action.date}</span>
+                <span>{action.contractCode}</span>
+                <span>{action.action === "open" ? "开空" : "平空"}</span>
+                <span className="tabular-nums">{formatInteger(action.lots)} 手</span>
+                <span className="tabular-nums">{formatAmount(action.price)} 元/吨</span>
+                <span className="tabular-nums">
+                  实现损益 {formatSignedYuanAmount(action.realizedPnl)} 元
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="flex flex-wrap items-center gap-1.5">
+            <span>套保 {breakdown.hedge.contractCode || "—"}</span>
+            <span className="tabular-nums">
+              {formatInteger(breakdown.hedge.lots)} 手 · 覆盖{" "}
+              {formatInteger(breakdown.hedge.coveredTons)} 吨
+            </span>
+            <span className="tabular-nums">
+              {breakdown.hedge.openDate} {formatAmount(breakdown.hedge.openReferencePrice)} 元/吨
+              开仓 →{breakdown.hedge.closeDate} {formatAmount(breakdown.hedge.closeReferencePrice)}{" "}
+              元/吨平仓
+            </span>
+          </p>
+        )}
       </div>
     </div>
   );
@@ -236,7 +266,7 @@ export function AnalysisSection({ draft, onChange, outcome }: AnalysisSectionPro
         <div className="min-w-0">
           <h3 className="text-[0.95rem] font-medium">分析与口径</h3>
           <p className="mt-0.5 text-[0.75rem] leading-relaxed text-muted-foreground">
-            切换点比较同一情景中的两个固定方案；拆解与价格来源取自本次运行的输入快照
+            切换点比较同一情景中的两个固定方案；拆解与价格来源取自运行快照，金额显示到元
           </p>
         </div>
         {switchPoint === null ? (
@@ -439,7 +469,9 @@ export function AnalysisSection({ draft, onChange, outcome }: AnalysisSectionPro
                     </span>
                   </span>
                   <span className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-                    点价日期货参考价
+                    {(scenario.pricingMethod ?? "customer_trade") === "substitute"
+                      ? "代点价采用期货价"
+                      : "客户点价实际成交期货价"}
                     <span className="tabular-nums text-foreground">
                       {scenario.pricingFutures
                         ? `${formatAmount(scenario.pricingFutures.amount)} 元/吨`

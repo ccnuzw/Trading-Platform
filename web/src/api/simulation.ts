@@ -85,10 +85,40 @@ export interface SimulationPrice {
   revision?: string;
 }
 
+/** 客户点价方式。 */
+export type SimulationPricingMethod = "customer_trade" | "substitute";
+
+/** 逾期代点价规则类型。 */
+export type SimulationSubstitutePricingRuleType =
+  | "deadline_close_or_next_trading_day"
+  | "contract_rule";
+
+/** 逾期代点价规则；自定义合同规则必须保存条款说明。 */
+export interface SimulationSubstitutePricingRule {
+  type: SimulationSubstitutePricingRuleType;
+  description: string;
+}
+
+/** 套保动作类型与方向。 */
+export type SimulationHedgeActionType = "open" | "close";
+export type SimulationHedgeDirection = "short";
+
+/** 一个显式套保操作节点；价格必须是实际成交价或显式情景假设价。 */
+export interface SimulationHedgeAction {
+  date: string;
+  contractCode: string;
+  action: SimulationHedgeActionType;
+  direction: SimulationHedgeDirection;
+  lots: string;
+  price: SimulationPrice;
+}
+
 /** 初始状态；数量保持用户输入的原始字符串，提交时才解析成整数。 */
 export interface SimulationInitialState {
   /** 推演起始日，YYYY-MM-DD。 */
   startDate: string;
+  /** 已采快照的成交截止时点；省略时由后端规范化为起始日上海时区零点。 */
+  purchaseCutoffAt?: string;
   /** 点价窗口开始日。 */
   pricingStartDate: string;
   /** 点价窗口截止日。 */
@@ -111,6 +141,8 @@ export interface SimulationInitialState {
   futuresContractCode: string;
   /** 合约乘数，正整数吨/手。 */
   contractMultiplier: string;
+  /** 客户逾期未点价时采用的可复现代点价规则。 */
+  substitutePricingRule?: SimulationSubstitutePricingRule;
 }
 
 /** 某个未来采购日的参考价；price 为 null 表示该日缺价。 */
@@ -127,11 +159,13 @@ export interface SimulationScenario {
   id: string;
   /** 情景名称。 */
   name: string;
-  /** 客户点价日，须落在点价窗口内。 */
+  /** 点价方式；正常点价或逾期代点价。 */
+  pricingMethod?: SimulationPricingMethod;
+  /** 实际发生客户点价或代点价的业务日。 */
   pricingDate: string;
   /** 按采购日升序排列的未来采购参考价。 */
   futureSpotPrices: SimulationSpotPrice[];
-  /** 点价日期货参考价；null 表示缺价。 */
+  /** 销售定价采用的期货价；正常点价为实际/假设成交价，代点价为规则采用价；null 表示缺价。 */
   pricingFutures: SimulationPrice | null;
   /** 是否参与本次比较。 */
   selected: boolean;
@@ -153,8 +187,10 @@ export interface SimulationStrategy {
   name: string;
   /** 采购批次，可为空（待采量为零时）。 */
   batches: SimulationPurchaseBatch[];
-  /** 起点目标套保吨数，保持用户输入的原始字符串。 */
+  /** v1 兼容入口：起点目标套保吨数；显式节点非空时必须为 0。 */
   targetHedgeTons: string;
+  /** v2 显式套保节点；支持实际建平仓与移仓。 */
+  hedgeActions?: SimulationHedgeAction[];
   /** 是否参与本次比较。 */
   selected: boolean;
 }
@@ -354,8 +390,19 @@ export interface SimulationPlannedPurchase {
 }
 
 /** 套保明细：关联合约与参考价格。 */
+/** 显式套保节点的结果明细。 */
+export interface SimulationHedgeActionDetail {
+  date: string;
+  contractCode: string;
+  action: SimulationHedgeActionType;
+  direction: SimulationHedgeDirection;
+  lots: number;
+  price: string;
+  realizedPnl: string;
+}
+
 export interface SimulationHedgeDetail {
-  /** 点价与套保共用的期货合约代码。 */
+  /** v1 单段套保使用的合约代码；显式节点模式可为空。 */
   contractCode: string;
   /** 合约乘数，吨/手。 */
   contractMultiplier: number;
@@ -371,9 +418,11 @@ export interface SimulationHedgeDetail {
   lots: number;
   /** 套保覆盖吨数。 */
   coveredTons: number;
+  /** v2 显式套保节点及逐节点已实现损益。 */
+  actions: SimulationHedgeActionDetail[];
 }
 
-/** 一个有效组合的金额明细；金额为两位小数的十进制字符串，单位元。 */
+/** 一个有效组合的金额明细；后端金额按元级口径返回十进制字符串，单位元。 */
 export interface SimulationBreakdown {
   /** 销售单价，等于点价日期货参考价加合同基差。 */
   saleUnitPrice: string;
@@ -525,6 +574,7 @@ interface BackendPriceInput {
 /** 后端初始状态。 */
 interface BackendInitialState {
   start_date: string;
+  purchase_cutoff_at?: string;
   pricing_start_date: string;
   pricing_deadline: string;
   delivery_deadline: string;
@@ -536,12 +586,17 @@ interface BackendInitialState {
   futures_start: BackendPriceInput;
   futures_contract_code: string;
   contract_multiplier: number;
+  substitute_pricing_rule?: {
+    type: SimulationSubstitutePricingRuleType;
+    description?: string;
+  };
 }
 
 /** 后端情景。 */
 interface BackendScenario {
   id: string;
   name: string;
+  pricing_method?: SimulationPricingMethod;
   pricing_date: string;
   future_spot_prices?: Record<string, BackendPriceInput | null>;
   pricing_futures?: BackendPriceInput | null;
@@ -554,11 +609,21 @@ interface BackendPurchaseBatch {
 }
 
 /** 后端方案。 */
+interface BackendHedgeAction {
+  date: string;
+  contract_code: string;
+  action: SimulationHedgeActionType;
+  direction: SimulationHedgeDirection;
+  lots: number;
+  price: BackendPriceInput;
+}
+
 interface BackendStrategy {
   id: string;
   name: string;
   purchase_batches: BackendPurchaseBatch[];
   target_hedge_tons: number;
+  hedge_actions?: BackendHedgeAction[];
 }
 
 /** 后端切换点参数。 */
@@ -603,15 +668,26 @@ interface BackendPlannedPurchase {
 }
 
 /** 后端套保明细。 */
-interface BackendHedgeDetail {
+interface BackendHedgeActionDetail {
+  date: string;
   contract_code: string;
+  action: SimulationHedgeActionType;
+  direction: SimulationHedgeDirection;
+  lots: number;
+  price: string;
+  realized_pnl: string;
+}
+
+interface BackendHedgeDetail {
+  contract_code?: string;
   contract_multiplier: number;
-  open_date: string;
-  close_date: string;
-  open_reference_price: string;
-  close_reference_price: string;
+  open_date?: string;
+  close_date?: string;
+  open_reference_price?: string;
+  close_reference_price?: string;
   lots: number;
   covered_tons: number;
+  actions?: BackendHedgeActionDetail[];
 }
 
 /** 后端金额明细。 */
@@ -865,6 +941,7 @@ function mapScenario(raw: BackendScenario): SimulationScenario {
   return {
     id: raw.id ?? "",
     name: raw.name ?? "",
+    pricingMethod: raw.pricing_method === "substitute" ? "substitute" : "customer_trade",
     pricingDate: raw.pricing_date ?? "",
     futureSpotPrices: dates.map((date) => {
       const price = prices[date];
@@ -890,6 +967,16 @@ function mapStrategy(raw: BackendStrategy): SimulationStrategy {
       tons: String(batch.tons ?? 0),
     })),
     targetHedgeTons: String(raw.target_hedge_tons ?? 0),
+    hedgeActions: (raw.hedge_actions ?? []).map((item) => ({
+      date: item.date ?? "",
+      contractCode: item.contract_code ?? "",
+      action: item.action === "close" ? "close" : "open",
+      direction: "short",
+      lots: String(item.lots ?? 0),
+      price: item.price
+        ? mapPrice(item.price)
+        : { amount: "", usage: "assumption", source: "manual" },
+    })),
     selected: true,
   };
 }
@@ -944,6 +1031,15 @@ function mapBreakdown(raw: BackendBreakdown): SimulationBreakdown {
       closeReferencePrice: hedge.close_reference_price ?? "",
       lots: hedge.lots ?? 0,
       coveredTons: hedge.covered_tons ?? 0,
+      actions: (hedge.actions ?? []).map((item) => ({
+        date: item.date ?? "",
+        contractCode: item.contract_code ?? "",
+        action: item.action === "close" ? "close" : "open",
+        direction: "short",
+        lots: item.lots ?? 0,
+        price: item.price ?? "",
+        realizedPnl: item.realized_pnl ?? "",
+      })),
     },
   };
 }
@@ -1132,6 +1228,7 @@ function assignBackendProviderFields(out: BackendPriceInput, price: SimulationPr
 function toBackendInitialState(state: SimulationInitialState): BackendInitialState {
   const out: BackendInitialState = {
     start_date: state.startDate,
+    ...(state.purchaseCutoffAt ? { purchase_cutoff_at: state.purchaseCutoffAt } : {}),
     pricing_start_date: state.pricingStartDate,
     pricing_deadline: state.pricingDeadline,
     delivery_deadline: state.deliveryDeadline,
@@ -1142,6 +1239,13 @@ function toBackendInitialState(state: SimulationInitialState): BackendInitialSta
     futures_start: toBackendPrice(state.futuresStart, "futures_reference", state.startDate),
     futures_contract_code: state.futuresContractCode.trim(),
     contract_multiplier: toInteger(state.contractMultiplier, "合约乘数"),
+    substitute_pricing_rule: {
+      type: state.substitutePricingRule?.type ?? "deadline_close_or_next_trading_day",
+      ...(state.substitutePricingRule?.type === "contract_rule" &&
+      state.substitutePricingRule.description.trim()
+        ? { description: state.substitutePricingRule.description.trim() }
+        : {}),
+    },
   };
   const unitCost = state.purchasedUnitCost.trim();
   if (unitCost) {
@@ -1169,6 +1273,7 @@ function toBackendScenario(scenario: SimulationScenario): BackendScenario {
   const out: BackendScenario = {
     id: scenario.id,
     name: scenario.name.trim(),
+    pricing_method: scenario.pricingMethod ?? "customer_trade",
     pricing_date: scenario.pricingDate,
   };
   if (scenario.futureSpotPrices.length > 0) {
@@ -1187,13 +1292,27 @@ function toBackendScenario(scenario: SimulationScenario): BackendScenario {
  * @returns 后端方案
  */
 function toBackendStrategy(strategy: SimulationStrategy): BackendStrategy {
+  const hedgeActions = strategy.hedgeActions ?? [];
   return {
     id: strategy.id,
     name: strategy.name.trim(),
     purchase_batches: strategy.batches
       .filter((batch) => batch.date)
       .map((batch) => ({ date: batch.date, tons: toInteger(batch.tons, "采购批次吨数") })),
-    target_hedge_tons: toInteger(strategy.targetHedgeTons, "目标套保吨数"),
+    target_hedge_tons:
+      hedgeActions.length > 0 ? 0 : toInteger(strategy.targetHedgeTons, "目标套保吨数"),
+    ...(hedgeActions.length > 0
+      ? {
+          hedge_actions: hedgeActions.map((item) => ({
+            date: item.date,
+            contract_code: item.contractCode.trim(),
+            action: item.action,
+            direction: item.direction,
+            lots: toInteger(item.lots, "套保手数"),
+            price: toBackendPrice(item.price, "futures_reference", item.date),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -1265,6 +1384,7 @@ function mapRunInput(raw: BackendRunRequest): SimulationRunInput {
     draftRevision: raw.draft_revision ?? 0,
     initialState: {
       startDate: state.start_date ?? "",
+      purchaseCutoffAt: state.purchase_cutoff_at ?? undefined,
       pricingStartDate: state.pricing_start_date ?? "",
       pricingDeadline: state.pricing_deadline ?? "",
       deliveryDeadline: state.delivery_deadline ?? "",
@@ -1280,6 +1400,13 @@ function mapRunInput(raw: BackendRunRequest): SimulationRunInput {
         : { amount: "", usage: "reference", source: "manual" },
       futuresContractCode: state.futures_contract_code ?? "",
       contractMultiplier: String(state.contract_multiplier ?? 0),
+      substitutePricingRule: {
+        type:
+          state.substitute_pricing_rule?.type === "contract_rule"
+            ? "contract_rule"
+            : "deadline_close_or_next_trading_day",
+        description: state.substitute_pricing_rule?.description ?? "",
+      },
     },
     scenarios: (raw.scenarios ?? []).map(mapScenario),
     strategies: (raw.strategies ?? []).map(mapStrategy),

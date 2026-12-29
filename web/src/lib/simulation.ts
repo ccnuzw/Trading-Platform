@@ -66,6 +66,36 @@ export function formatSignedAmount(value: string): string {
   return text.startsWith("-") ? `-${magnitude}` : `+${magnitude}`;
 }
 
+/** 按业务口径把金额四舍五入到人民币元后展示。 */
+export function formatYuanAmount(value: string): string {
+  const text = value.trim();
+  if (!/^[+-]?\d+(\.\d+)?$/.test(text)) {
+    return "—";
+  }
+  const negative = text.startsWith("-");
+  const unsigned = text.replace(/^[+-]/, "");
+  const [integer = "0", fraction = ""] = unsigned.split(".");
+  let rounded = BigInt(integer);
+  if ((fraction[0] ?? "0") >= "5") {
+    rounded += 1n;
+  }
+  const grouped = rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return negative && rounded !== 0n ? `-${grouped}` : grouped;
+}
+
+/** 金额按元展示并保留正负方向；零不显示方向。 */
+export function formatSignedYuanAmount(value: string): string {
+  const text = value.trim();
+  if (!/^[+-]?\d+(\.\d+)?$/.test(text)) {
+    return "—";
+  }
+  const rounded = formatYuanAmount(text);
+  if (rounded === "0") {
+    return rounded;
+  }
+  return text.startsWith("-") ? rounded : `+${rounded}`;
+}
+
 /**
  * 把整数吨数格式化成带千分位的文本。
  *
@@ -163,7 +193,7 @@ export function failureText(entry: SimulationStrategyEntry): string {
  */
 export function baselineDeltaText(entry: SimulationStrategyEntry): string {
   if (entry.baselineStatus === "comparable" && entry.baselineDelta !== null) {
-    return `较对照 ${formatSignedAmount(entry.baselineDelta)} 元`;
+    return `较对照 ${formatSignedYuanAmount(entry.baselineDelta)} 元`;
   }
   if (entry.baselineStatus === "baseline_unavailable") {
     const reason = entry.baselineIssues.map(issueText).join("；");
@@ -191,6 +221,10 @@ export function createEmptyInitialState(): SimulationInitialState {
     futuresStart: { amount: "", usage: "reference", source: "manual" },
     futuresContractCode: "",
     contractMultiplier: "",
+    substitutePricingRule: {
+      type: "deadline_close_or_next_trading_day",
+      description: "",
+    },
   };
 }
 
@@ -242,6 +276,7 @@ export function createEmptyScenario(id: string): SimulationScenario {
   return {
     id,
     name: "",
+    pricingMethod: "customer_trade",
     pricingDate: "",
     futureSpotPrices: [],
     pricingFutures: null,
@@ -261,6 +296,7 @@ export function createEmptyStrategy(id: string): SimulationStrategy {
     name: "",
     batches: [],
     targetHedgeTons: "0",
+    hedgeActions: [],
     selected: true,
   };
 }

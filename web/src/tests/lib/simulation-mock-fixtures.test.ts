@@ -1,11 +1,36 @@
 import { describe, expect, it } from "bun:test";
 
-import canonicalFixture from "../../../../backend/internal/tests/service/simulation/testdata/mock-corn-orders.json";
 import {
   createMockSimulationDraft,
   MOCK_SIMULATION_FIXTURES,
   type MockSimulationFixtureId,
 } from "@/lib/simulation-mock-fixtures";
+
+type CanonicalExpected = {
+  scenario_id: string;
+  strategy_id: string;
+  status: string;
+  gross_profit?: string;
+  hedge_lots?: number;
+  date?: string;
+};
+
+type CanonicalOrder = {
+  mock_id: MockSimulationFixtureId;
+  request: unknown;
+  expected: CanonicalExpected[];
+};
+
+type CanonicalFixture = {
+  orders: CanonicalOrder[];
+};
+
+const canonicalFixture = (await Bun.file(
+  new URL(
+    "../../../../backend/internal/tests/service/simulation/testdata/mock-corn-orders.json",
+    import.meta.url,
+  ),
+).json()) as CanonicalFixture;
 
 function canonicalPrice(
   price: { amount: string; usage: string; source: string },
@@ -124,10 +149,10 @@ describe("MOCK-CORN 试用任务卡", () => {
     expect(missingPrice && "date" in missingPrice ? missingPrice.date : null).toBe("2031-03-15");
     expect(outOfRange && "date" in outOfRange ? outOfRange.date : null).toBe("2031-03-21");
 
-    expect(report).toContain("2,340,000.00 / 2,260,000.00 / 0.00 / 80,000.00 / 1,000");
-    expect(report).toContain("2,340,000.00 / 2,260,000.00 / −6,000.00 / 74,000.00 / 700");
-    expect(report).toContain("2,556,000.00 / 2,520,000.00 / 0.00 / 36,000.00 / 120 / 0");
-    expect(report).toContain("2,556,000.00 / 2,520,000.00 / 0.00 / 36,000.00 / 119 / 10");
+    expect(report).toContain("2,340,000 / 2,260,000 / 0 / 80,000 / 1,000");
+    expect(report).toContain("2,340,000 / 2,260,000 / −6,000 / 74,000 / 700");
+    expect(report).toContain("2,556,000 / 2,520,000 / 0 / 36,000 / 120 / 0");
+    expect(report).toContain("2,556,000 / 2,520,000 / 0 / 36,000 / 119 / 10");
     expect(report).toContain("2031-01-10 / 2031-01-10 至 2031-01-20 / 2031-01-25");
     expect(report).toContain("2031-02-05；窗口仅该日；交付截止 2031-02-20");
     expect(report).toContain("2031-03-01 / 2031-03-01 至 2031-03-15 / 2031-03-15 / 2031-03-20");

@@ -10,6 +10,7 @@ import type {
   SimulationCandidateAlias,
   SimulationCandidateScope,
   SimulationDraft,
+  SimulationHedgeAction,
   SimulationStrategy,
   SimulationTierInput,
 } from "@/api/simulation";
@@ -82,6 +83,16 @@ function StrategyRow({
       ...strategy,
       batches: strategy.batches.map((batch, position) =>
         position === index ? { ...batch, ...patch } : batch,
+      ),
+    });
+  };
+
+  const hedgeActions = strategy.hedgeActions ?? [];
+  const setHedgeAction = (index: number, patch: Partial<SimulationHedgeAction>) => {
+    onUpdate({
+      ...strategy,
+      hedgeActions: hedgeActions.map((action, position) =>
+        position === index ? { ...action, ...patch } : action,
       ),
     });
   };
@@ -183,15 +194,123 @@ function StrategyRow({
             </Button>
           </div>
         </div>
-        <SimulationField
-          id={`sim-strategy-hedge-${strategy.id}`}
-          label="目标套保吨数"
-          unit="吨"
-          inputMode="numeric"
-          value={strategy.targetHedgeTons}
-          onChange={(value) => onUpdate({ ...strategy, targetHedgeTons: value })}
-          className="w-[8.5rem]"
-        />
+        {hedgeActions.length === 0 && (
+          <SimulationField
+            id={`sim-strategy-hedge-${strategy.id}`}
+            label="目标套保吨数（简化入口）"
+            unit="吨"
+            inputMode="numeric"
+            value={strategy.targetHedgeTons}
+            onChange={(value) => onUpdate({ ...strategy, targetHedgeTons: value })}
+            className="w-[10.5rem]"
+          />
+        )}
+      </div>
+
+      <div className="flex flex-col gap-2 rounded-lg bg-muted/30 px-2.5 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[0.72rem] text-foreground">显式套保节点</p>
+            <p className="text-[0.68rem] leading-relaxed text-muted-foreground">
+              用实际建仓、平仓节点表达套保；移仓拆成同日先平旧合约、再开新合约。使用节点后不再使用目标套保吨数。
+            </p>
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              onUpdate({
+                ...strategy,
+                targetHedgeTons: "0",
+                hedgeActions: [
+                  ...hedgeActions,
+                  {
+                    date: "",
+                    contractCode: "",
+                    action: "open",
+                    direction: "short",
+                    lots: "",
+                    price: { amount: "", usage: "assumption", source: "manual" },
+                  },
+                ],
+              })
+            }
+          >
+            <PlusIcon />
+            套保节点
+          </Button>
+        </div>
+        {hedgeActions.length > 0 && (
+          <ul className="flex flex-col gap-2">
+            {hedgeActions.map((action, index) => (
+              <li key={index} className="flex flex-wrap items-end gap-1.5">
+                <Input
+                  type="date"
+                  className="h-8 w-[9.5rem] tabular-nums"
+                  aria-label={`${label} 第 ${index + 1} 个套保节点日期`}
+                  value={action.date}
+                  onChange={(event) => setHedgeAction(index, { date: event.target.value })}
+                />
+                <Input
+                  className="h-8 w-[7.5rem] tabular-nums"
+                  aria-label={`${label} 第 ${index + 1} 个套保节点合约`}
+                  placeholder="C2705"
+                  value={action.contractCode}
+                  onChange={(event) => setHedgeAction(index, { contractCode: event.target.value })}
+                />
+                <label className="flex flex-col gap-1 text-[0.68rem] text-muted-foreground">
+                  动作
+                  <select
+                    className="h-8 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring dark:bg-input/30"
+                    value={action.action}
+                    onChange={(event) =>
+                      setHedgeAction(index, {
+                        action: event.target.value === "close" ? "close" : "open",
+                      })
+                    }
+                  >
+                    <option value="open">开空</option>
+                    <option value="close">平空</option>
+                  </select>
+                </label>
+                <Input
+                  className="h-8 w-[5rem] tabular-nums"
+                  inputMode="numeric"
+                  aria-label={`${label} 第 ${index + 1} 个套保节点手数`}
+                  placeholder="手数"
+                  value={action.lots}
+                  onChange={(event) => setHedgeAction(index, { lots: event.target.value })}
+                />
+                <Input
+                  className="h-8 w-[7rem] tabular-nums"
+                  inputMode="decimal"
+                  aria-label={`${label} 第 ${index + 1} 个套保节点成交价（元/吨）`}
+                  placeholder="成交价"
+                  value={action.price.amount}
+                  onChange={(event) =>
+                    setHedgeAction(index, {
+                      price: { amount: event.target.value, usage: "assumption", source: "manual" },
+                    })
+                  }
+                />
+                <span className="text-[0.68rem] text-muted-foreground">元/吨</span>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={`删除 ${label} 第 ${index + 1} 个套保节点`}
+                  onClick={() =>
+                    onUpdate({
+                      ...strategy,
+                      hedgeActions: hedgeActions.filter((_, position) => position !== index),
+                    })
+                  }
+                >
+                  <Trash2Icon />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       {reason !== null && (
@@ -283,7 +402,7 @@ export function StrategySection({
         <div className="min-w-0">
           <h3 className="text-[0.95rem] font-medium">候选策略</h3>
           <p className="mt-0.5 text-[0.75rem] leading-relaxed text-muted-foreground">
-            按采购日与档位展开，动作相同的方案只计算一次；可手工增改方案
+            采购买入即默认交付；可用简化套保吨数或显式建平仓节点，显式节点支持移仓
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">

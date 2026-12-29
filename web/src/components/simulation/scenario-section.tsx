@@ -181,7 +181,11 @@ function ScenarioCard({
         />
         <SimulationField
           id={`sim-scenario-pricing-date-${scenario.id}`}
-          label="客户点价日"
+          label={
+            (scenario.pricingMethod ?? "customer_trade") === "substitute"
+              ? "实际代点价业务日"
+              : "客户实际点价日"
+          }
           type="date"
           value={scenario.pricingDate}
           onChange={(value) => onUpdate({ ...scenario, pricingDate: value })}
@@ -207,24 +211,52 @@ function ScenarioCard({
         </Button>
       </div>
 
-      <div className="flex flex-col gap-1">
-        <SimulationField
-          id={`sim-scenario-futures-${scenario.id}`}
-          label="点价日期货参考价"
-          unit="元/吨"
-          inputMode="decimal"
-          placeholder="缺价"
-          value={scenario.pricingFutures?.amount ?? ""}
-          onChange={(value) =>
-            onUpdate({
-              ...scenario,
-              pricingFutures: value.trim() === "" ? null : manualAssumption(value),
-            })
-          }
-          className="max-w-[13rem]"
-        />
-        {scenario.pricingFutures ? <PriceSourceTag price={scenario.pricingFutures} /> : null}
+      <div className="flex flex-wrap items-end gap-2.5">
+        <label className="flex min-w-[10rem] flex-col gap-1 text-[0.72rem] text-muted-foreground">
+          点价方式
+          <select
+            className={SELECT_CLASS}
+            value={scenario.pricingMethod ?? "customer_trade"}
+            onChange={(event) =>
+              onUpdate({
+                ...scenario,
+                pricingMethod:
+                  event.target.value === "substitute" ? "substitute" : "customer_trade",
+              })
+            }
+          >
+            <option value="customer_trade">客户正常点价</option>
+            <option value="substitute">逾期代点价</option>
+          </select>
+        </label>
+        <div className="flex min-w-[13rem] flex-col gap-1">
+          <SimulationField
+            id={`sim-scenario-futures-${scenario.id}`}
+            label={
+              (scenario.pricingMethod ?? "customer_trade") === "substitute"
+                ? "代点价采用期货价"
+                : "客户点价实际成交期货价"
+            }
+            unit="元/吨"
+            inputMode="decimal"
+            placeholder="缺价"
+            value={scenario.pricingFutures?.amount ?? ""}
+            onChange={(value) =>
+              onUpdate({
+                ...scenario,
+                pricingFutures: value.trim() === "" ? null : manualAssumption(value),
+              })
+            }
+            className="max-w-[13rem]"
+          />
+          {scenario.pricingFutures ? <PriceSourceTag price={scenario.pricingFutures} /> : null}
+        </div>
       </div>
+      <p className="text-[0.72rem] leading-relaxed text-muted-foreground">
+        {(scenario.pricingMethod ?? "customer_trade") === "substitute"
+          ? "默认代点价采用点价截止日指定合约官方收盘价；若截止日非交易日，输入其后第一个交易日官方收盘价，并把实际价格业务日填为点价日。"
+          : "正常点价使用客户指令对应的实际成交价；来源不可查时必须作为显式人工或 Agent 假设。"}
+      </p>
 
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -380,7 +412,7 @@ export function ScenarioSection({ draft, onChange }: ScenarioSectionProps) {
         <div className="min-w-0">
           <h3 className="text-[0.95rem] font-medium">未来情景</h3>
           <p className="mt-0.5 text-[0.75rem] leading-relaxed text-muted-foreground">
-            点价日与未来价格假设；缺失的价格留空，不插值也不取邻近日期
+            正常点价使用实际成交价，逾期可按明确规则代点价；缺价不插值、不猜测邻近价格
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">

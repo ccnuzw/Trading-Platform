@@ -14,7 +14,7 @@ import {
   baselineDeltaText,
   describeRunFreshness,
   entryStatusLabel,
-  formatAmount,
+  formatYuanAmount,
   issueText,
   runRevisionText,
   type RunFreshness,
@@ -69,7 +69,7 @@ function ValidRow({
         {isBaseline && <StatusChip label="对照" />}
       </span>
       <span className="text-[0.85rem] font-medium whitespace-nowrap tabular-nums">
-        {formatAmount(entry.breakdown?.grossProfit ?? "")}
+        {formatYuanAmount(entry.breakdown?.grossProfit ?? "")}
         <span className="ml-1 text-[0.72rem] font-normal text-muted-foreground">元</span>
       </span>
       <span className="text-[0.72rem] leading-relaxed text-muted-foreground">
@@ -143,7 +143,7 @@ export function ResultSection({
         <div className="min-w-0">
           <h3 className="text-[0.95rem] font-medium">结果比较</h3>
           <p className="mt-0.5 text-[0.75rem] leading-relaxed text-muted-foreground">
-            每个情景按预计毛利降序排名，同额并列；无效组合不参与排名
+            每个情景按预计毛利（人民币元）降序排名，同额并列；无效组合不参与排名
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -296,11 +296,11 @@ export function ResultSection({
                     </span>
                     {summary.minGrossProfit !== null && summary.maxGrossProfit !== null ? (
                       <span className="text-[0.78rem] tabular-nums">
-                        {formatAmount(summary.minGrossProfit)} 至{" "}
-                        {formatAmount(summary.maxGrossProfit)}
+                        {formatYuanAmount(summary.minGrossProfit)} 至{" "}
+                        {formatYuanAmount(summary.maxGrossProfit)}
                         <span className="ml-1 text-[0.72rem] text-muted-foreground">元</span>
                         <span className="ml-2 text-[0.72rem] text-muted-foreground">
-                          差额 {formatAmount(summary.grossProfitRange ?? "")} 元
+                          差额 {formatYuanAmount(summary.grossProfitRange ?? "")} 元
                         </span>
                       </span>
                     ) : (

@@ -19,6 +19,8 @@ import {
   findStrategyByAction,
   formatAmount,
   formatSignedAmount,
+  formatSignedYuanAmount,
+  formatYuanAmount,
   mergeGeneratedStrategies,
   missingSpotPrices,
   parseTierInput,
@@ -86,6 +88,14 @@ describe("金额格式化", () => {
     expect(formatSignedAmount("-840000.00")).toBe("-840,000.00");
     expect(formatSignedAmount("0.00")).toBe("0.00");
     expect(formatSignedAmount("-0.00")).toBe("0.00");
+  });
+
+  it("金额按业务口径四舍五入到元展示", () => {
+    expect(formatYuanAmount("1090000.49")).toBe("1,090,000");
+    expect(formatYuanAmount("1090000.50")).toBe("1,090,001");
+    expect(formatYuanAmount("-1910000.50")).toBe("-1,910,001");
+    expect(formatSignedYuanAmount("840000.50")).toBe("+840,001");
+    expect(formatSignedYuanAmount("-0.49")).toBe("0");
   });
 });
 
@@ -403,7 +413,7 @@ describe("失败原因与对照差文案", () => {
       baselineDelta: "-840000.00",
       baselineIssues: [],
     };
-    expect(baselineDeltaText(comparable)).toBe("较对照 -840,000.00 元");
+    expect(baselineDeltaText(comparable)).toBe("较对照 -840,000 元");
     expect(
       baselineDeltaText({
         ...comparable,

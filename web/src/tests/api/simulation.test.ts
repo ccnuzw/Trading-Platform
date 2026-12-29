@@ -512,6 +512,207 @@ describe("runSimulation", () => {
     expect(outcome.switchPoint?.belowStrategyId).toBe("B");
   });
 
+  it("映射 v2 代点价、已采截止和显式套保节点", async () => {
+    const bodies: unknown[] = [];
+    const v2Input: SimulationRunInput = {
+      ...input,
+      initialState: {
+        ...input.initialState,
+        purchaseCutoffAt: "2027-03-01T00:00:00+08:00",
+        substitutePricingRule: {
+          type: "deadline_close_or_next_trading_day",
+          description: "",
+        },
+      },
+      scenarios: [
+        {
+          ...input.scenarios[0]!,
+          pricingMethod: "substitute",
+          pricingDate: "2027-03-31",
+          pricingFutures: {
+            amount: "2460",
+            usage: "assumption",
+            source: "manual",
+          },
+        },
+      ],
+      strategies: [
+        {
+          ...input.strategies[0]!,
+          targetHedgeTons: "3500",
+          hedgeActions: [
+            {
+              date: "2027-03-01",
+              contractCode: "C2705",
+              action: "open",
+              direction: "short",
+              lots: "350",
+              price: { amount: "2300", usage: "assumption", source: "manual" },
+            },
+            {
+              date: "2027-03-31",
+              contractCode: "C2705",
+              action: "close",
+              direction: "short",
+              lots: "350",
+              price: { amount: "2460", usage: "assumption", source: "manual" },
+            },
+          ],
+        },
+      ],
+      baselineStrategyId: null,
+      switchPoint: null,
+    };
+
+    stubPost(
+      {
+        run_id: "run_v2",
+        snapshot_id: "snapshot_v2",
+        snapshot: {
+          schema_version: 1,
+          rule_version: "corn_basis_sale_v2",
+          input: {
+            schema_version: 1,
+            draft_revision: 3,
+            case_type: "corn_basis_sale",
+            rule_version: "corn_basis_sale_v2",
+            initial_state: {
+              ...backendInitialState,
+              purchase_cutoff_at: "2027-03-01T00:00:00+08:00",
+              substitute_pricing_rule: { type: "deadline_close_or_next_trading_day" },
+            },
+            scenarios: [
+              {
+                ...backendRiseScenario,
+                pricing_method: "substitute",
+                pricing_date: "2027-03-31",
+                pricing_futures: {
+                  ...backendRiseScenario.pricing_futures,
+                  amount: "2460",
+                  business_date: "2027-03-31",
+                  source: "manual",
+                },
+              },
+            ],
+            strategies: [
+              {
+                ...backendStrategyA,
+                target_hedge_tons: 0,
+                hedge_actions: [
+                  {
+                    date: "2027-03-01",
+                    contract_code: "C2705",
+                    action: "open",
+                    direction: "short",
+                    lots: 350,
+                    price: {
+                      amount: "2300",
+                      business_date: "2027-03-01",
+                      price_type: "futures_reference",
+                      usage: "assumption",
+                      source: "manual",
+                    },
+                  },
+                  {
+                    date: "2027-03-31",
+                    contract_code: "C2705",
+                    action: "close",
+                    direction: "short",
+                    lots: 350,
+                    price: {
+                      amount: "2460",
+                      business_date: "2027-03-31",
+                      price_type: "futures_reference",
+                      usage: "assumption",
+                      source: "manual",
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        scenario_results: [
+          {
+            scenario_id: "rise",
+            best_strategy_ids: ["A"],
+            entries: [
+              {
+                strategy_id: "A",
+                status: "valid",
+                rank: 1,
+                breakdown: {
+                  sale_unit_price: "2490.00",
+                  sale_revenue: "24900000.00",
+                  purchased_cost: "7050000.00",
+                  planned_purchase_cost: "16660000.00",
+                  total_purchase_cost: "23710000.00",
+                  hedge_pnl: "-560000.00",
+                  gross_profit: "630000.00",
+                  hedge_lots: 350,
+                  uncovered_tons: 6500,
+                  planned_purchases: [],
+                  hedge: {
+                    contract_multiplier: 10,
+                    lots: 350,
+                    covered_tons: 3500,
+                    actions: [
+                      {
+                        date: "2027-03-01",
+                        contract_code: "C2705",
+                        action: "open",
+                        direction: "short",
+                        lots: 350,
+                        price: "2300.00",
+                        realized_pnl: "0.00",
+                      },
+                      {
+                        date: "2027-03-31",
+                        contract_code: "C2705",
+                        action: "close",
+                        direction: "short",
+                        lots: 350,
+                        price: "2460.00",
+                        realized_pnl: "-560000.00",
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        ],
+        strategy_summaries: [],
+      },
+      bodies,
+    );
+
+    const outcome = await runSimulation(v2Input);
+
+    expect(bodies[0]).toMatchObject({
+      initial_state: {
+        purchase_cutoff_at: "2027-03-01T00:00:00+08:00",
+        substitute_pricing_rule: { type: "deadline_close_or_next_trading_day" },
+      },
+      scenarios: [{ pricing_method: "substitute", pricing_date: "2027-03-31" }],
+      strategies: [
+        {
+          target_hedge_tons: 0,
+          hedge_actions: [
+            { action: "open", contract_code: "C2705", lots: 350 },
+            { action: "close", contract_code: "C2705", lots: 350 },
+          ],
+        },
+      ],
+    });
+    expect(outcome.submitted.initialState.purchaseCutoffAt).toBe("2027-03-01T00:00:00+08:00");
+    expect(outcome.submitted.scenarios[0]?.pricingMethod).toBe("substitute");
+    expect(outcome.submitted.strategies[0]?.hedgeActions).toHaveLength(2);
+    expect(outcome.scenarios[0]?.entries[0]?.breakdown?.hedge.actions[1]?.realizedPnl).toBe(
+      "-560000.00",
+    );
+  });
+
   it("缺失 snapshot_id 时映射为空字符串", async () => {
     stubPost({
       run_id: "run_without_snapshot_id",

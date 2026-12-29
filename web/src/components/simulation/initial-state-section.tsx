@@ -9,6 +9,9 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { parseIntegerText } from "@/api/simulation";
 import { formatInteger } from "@/lib/simulation";
 
+const SELECT_CLASS =
+  "h-8 min-w-0 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring dark:bg-input/30";
+
 /** 初始状态区块属性。 */
 interface InitialStateSectionProps {
   /** 当前初始状态。 */
@@ -43,7 +46,7 @@ export function InitialStateSection({ state, onChange }: InitialStateSectionProp
         <div className="min-w-0">
           <h3 className="text-[0.95rem] font-medium">初始状态</h3>
           <p className="mt-0.5 text-[0.75rem] leading-relaxed text-muted-foreground">
-            起点价格由所有情景共享，采购批次必须在起始日与交付截止日之间
+            价格与成本统一按含税口径；成交即视为已采，买入即默认用于本合同交付
           </p>
         </div>
         {remainingTons !== null && (
@@ -100,7 +103,7 @@ export function InitialStateSection({ state, onChange }: InitialStateSectionProp
           />
           <SimulationField
             id="sim-contract-basis"
-            label="合同基差"
+            label="合同基差（含税口径）"
             unit="元/吨"
             inputMode="decimal"
             value={state.contractBasis}
@@ -108,7 +111,7 @@ export function InitialStateSection({ state, onChange }: InitialStateSectionProp
           />
           <SimulationField
             id="sim-purchased-tons"
-            label="已采购数量"
+            label="已成交采购数量"
             unit="吨"
             inputMode="numeric"
             value={state.purchasedTons}
@@ -116,7 +119,7 @@ export function InitialStateSection({ state, onChange }: InitialStateSectionProp
           />
           <SimulationField
             id="sim-purchased-cost"
-            label="已采购加权成本"
+            label="已成交采购加权成本（含税）"
             unit="元/吨"
             inputMode="decimal"
             value={state.purchasedUnitCost}
@@ -128,7 +131,7 @@ export function InitialStateSection({ state, onChange }: InitialStateSectionProp
           <div className="flex min-w-0 flex-col gap-1">
             <SimulationField
               id="sim-spot-start"
-              label="起点采购参考价"
+              label="起点采购参考价（含税）"
               unit="元/吨"
               inputMode="decimal"
               value={state.spotStart.amount}
@@ -161,6 +164,58 @@ export function InitialStateSection({ state, onChange }: InitialStateSectionProp
             value={state.contractMultiplier}
             onChange={(value) => patch({ contractMultiplier: value })}
           />
+        </div>
+
+        <label className="flex min-w-0 max-w-[30rem] flex-col gap-1 text-[0.72rem] text-muted-foreground">
+          代点价合同规则（无特殊条款时使用默认规则）
+          <select
+            className={SELECT_CLASS}
+            value={state.substitutePricingRule?.type ?? "deadline_close_or_next_trading_day"}
+            onChange={(event) =>
+              patch({
+                substitutePricingRule: {
+                  type:
+                    event.target.value === "contract_rule"
+                      ? "contract_rule"
+                      : "deadline_close_or_next_trading_day",
+                  description: state.substitutePricingRule?.description ?? "",
+                },
+              })
+            }
+          >
+            <option value="deadline_close_or_next_trading_day">
+              默认：截止日收盘价（非交易日顺延）
+            </option>
+            <option value="contract_rule">合同另有明确代点价条款</option>
+          </select>
+        </label>
+        {state.substitutePricingRule?.type === "contract_rule" && (
+          <SimulationField
+            id="sim-substitute-contract-rule"
+            label="合同代点价条款描述（仍需提供本次实际采用价格）"
+            value={state.substitutePricingRule.description}
+            onChange={(description) =>
+              patch({
+                substitutePricingRule: { type: "contract_rule", description },
+              })
+            }
+          />
+        )}
+
+        <div className="rounded-lg bg-muted/40 px-3 py-2 text-[0.72rem] leading-relaxed text-muted-foreground">
+          <p>
+            已采快照截止：
+            {state.purchaseCutoffAt ||
+              (state.startDate ? `${state.startDate} 00:00:00 Asia/Shanghai` : "随起始日确定")}
+            。 仅纳入截止时点前已成交采购；截止时点当时及之后的成交不计入初始已采。
+          </p>
+          <p className="mt-1">
+            默认逾期代点价规则：点价截止日指定合约官方收盘价；若截止日非交易日，使用其后第一个交易日官方收盘价。实际采用价格与业务日必须由情景显式输入。
+          </p>
+          <p className="mt-1">
+            预计毛利仅包含销售收入 − 全部采购成本 +
+            套保损益；首期不计运费、仓储、损耗、手续费、滑点、保证金、资金成本、质量扣款或额外税费调整。
+          </p>
         </div>
       </CardContent>
     </Card>
