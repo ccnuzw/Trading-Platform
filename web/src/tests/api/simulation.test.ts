@@ -5,6 +5,7 @@ import {
   generateSimulationCandidates,
   parseIntegerText,
   runSimulation,
+  toAgentRunRequest,
   type SimulationRunInput,
 } from "@/api/simulation";
 import { http } from "@/utils/requests";
@@ -563,6 +564,59 @@ describe("runSimulation", () => {
     await runSimulation({ ...input, ruleVersion: "corn_basis_sale_v1" });
 
     expect(bodies[0]).toMatchObject({ rule_version: "corn_basis_sale_v1" });
+  });
+
+  it("Agent 价格输入与运行结果保留 agent 来源", async () => {
+    const agentInput: SimulationRunInput = {
+      ...input,
+      initialState: {
+        ...input.initialState,
+        spotStart: { amount: "2390", usage: "reference", source: "agent" },
+      },
+      scenarios: [
+        {
+          ...(input.scenarios[0] as SimulationRunInput["scenarios"][number]),
+          futureSpotPrices: [
+            {
+              date: "2027-03-30",
+              price: { amount: "2480", usage: "assumption", source: "agent" },
+            },
+          ],
+          pricingFutures: { amount: "2460", usage: "assumption", source: "agent" },
+        },
+      ],
+    };
+    const agentRequest = toAgentRunRequest(agentInput);
+    expect(agentRequest).toMatchObject({
+      initial_state: { spot_start: { source: "agent", price_type: "spot_reference" } },
+      scenarios: [
+        {
+          future_spot_prices: {
+            "2027-03-30": { source: "agent", price_type: "spot_reference" },
+          },
+          pricing_futures: { source: "agent", price_type: "futures_reference" },
+        },
+      ],
+    });
+
+    stubPost({
+      run_id: "run_agent",
+      snapshot: {
+        schema_version: 1,
+        rule_version: "corn_basis_sale_v1",
+        input: {
+          ...agentRequest,
+          rule_version: "corn_basis_sale_v1",
+        },
+      },
+      scenario_results: [],
+      strategy_summaries: [],
+    });
+
+    const outcome = await runSimulation(agentInput);
+    expect(outcome.submitted.initialState.spotStart.source).toBe("agent");
+    expect(outcome.submitted.scenarios[0]?.futureSpotPrices[0]?.price?.source).toBe("agent");
+    expect(outcome.submitted.scenarios[0]?.pricingFutures?.source).toBe("agent");
   });
 
   it("拒绝把非法数量文本静默转换为零后提交", async () => {

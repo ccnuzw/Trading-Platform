@@ -14,8 +14,8 @@ export const SIMULATION_SCHEMA_VERSION = 1;
 /** 首期案例类型：玉米基差销售；与后端 simulation.CaseTypeCornBasisSale 一致。 */
 export const SIMULATION_CASE_TYPE = "corn_basis_sale";
 
-/** 价格来源：示例、人工输入或已配置的行情供应商。 */
-export type PriceSource = "example" | "manual" | "provider";
+/** 价格来源：示例、人工输入、已配置的行情供应商或 Agent 建议。 */
+export type PriceSource = "example" | "manual" | "provider" | "agent";
 
 /** 价格类型：参考价、供应商现货报价或期货成交/收盘/结算价。 */
 export type SimulationPriceType =
@@ -28,6 +28,9 @@ export type SimulationPriceType =
 
 /** 价格用途：参考报价或未来假设。 */
 export type PriceUsage = "reference" | "assumption";
+
+/** 供应商报价的时效状态：可用或已过期（过期报价只能作为假设使用）。 */
+export type PriceMarketStatus = "available" | "stale";
 
 /** 组合计算状态：可算、违反约束或缺少有效输入。 */
 export type EntryStatus = "valid" | "constraint_violation" | "missing_or_invalid_input";
@@ -52,9 +55,11 @@ export interface SimulationPrice {
   amount: string;
   /** 用途：参考报价或未来假设。 */
   usage: PriceUsage;
-  /** 来源：示例、人工输入或行情供应商。 */
+  /** 来源：示例、人工输入、行情供应商或 Agent 建议。 */
   source: PriceSource;
-  /** 价格类型；未填时由所在位置决定（人工与示例使用参考价类型）。 */
+  /** 供应商报价时效状态，仅 source=provider 时填写。 */
+  marketStatus?: PriceMarketStatus;
+  /** 价格类型；未填时由所在位置决定（非供应商来源使用参考价类型）。 */
   priceType?: SimulationPriceType;
   /** 行情来源标识，仅 source=provider 时填写。 */
   dataSourceId?: string;
@@ -514,6 +519,7 @@ interface BackendPriceInput {
   available_at?: string;
   received_at?: string;
   revision?: string;
+  market_status?: string;
 }
 
 /** 后端初始状态。 */
@@ -787,7 +793,13 @@ function mapPrice(raw: BackendPriceInput): SimulationPrice {
     amount: raw.amount ?? "",
     usage: raw.usage === "reference" ? "reference" : "assumption",
     source:
-      raw.source === "example" ? "example" : raw.source === "provider" ? "provider" : "manual",
+      raw.source === "example"
+        ? "example"
+        : raw.source === "provider"
+          ? "provider"
+          : raw.source === "agent"
+            ? "agent"
+            : "manual",
   };
   const priceType = mapPriceType(raw.price_type);
   if (priceType) {
@@ -804,6 +816,9 @@ function mapPrice(raw: BackendPriceInput): SimulationPrice {
   assignOptional(price, "availableAt", raw.available_at);
   assignOptional(price, "receivedAt", raw.received_at);
   assignOptional(price, "revision", raw.revision);
+  if (raw.market_status === "available" || raw.market_status === "stale") {
+    price.marketStatus = raw.market_status;
+  }
   return price;
 }
 
@@ -1046,7 +1061,7 @@ function toBackendPrice(
   defaultType: "spot_reference" | "futures_reference",
   businessDate: string,
 ): BackendPriceInput {
-  // 人工与示例一律按所在位置的参考价类型提交；只有供应商报价保留自身价格类型。
+  // 非供应商来源一律按所在位置的参考价类型提交；只有供应商报价保留自身价格类型。
   const priceType = price.source === "provider" && price.priceType ? price.priceType : defaultType;
   const out: BackendPriceInput = {
     amount: price.amount.trim(),
@@ -1102,6 +1117,9 @@ function assignBackendProviderFields(out: BackendPriceInput, price: SimulationPr
   }
   if (price.revision) {
     out.revision = price.revision;
+  }
+  if (price.marketStatus) {
+    out.market_status = price.marketStatus;
   }
 }
 

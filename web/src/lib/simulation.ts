@@ -82,11 +82,17 @@ export function formatInteger(value: number): string {
  * @param source 价格来源
  * @returns 中文名
  */
-export function sourceLabel(source: PriceSource): string {
+export function sourceLabel(source: PriceSource, usage?: PriceUsage): string {
   if (source === "example") {
     return "示例";
   }
-  return source === "provider" ? "供应商" : "人工输入";
+  if (source === "provider") {
+    return "供应商";
+  }
+  if (source === "agent") {
+    return usage === "assumption" ? "Agent假设" : "Agent建议";
+  }
+  return "人工输入";
 }
 
 /**

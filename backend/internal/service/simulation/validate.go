@@ -157,8 +157,9 @@ func validatePriceInput(price simmodel.PriceInput, label, expectedDate string, s
 	if price.Usage != simmodel.UsageReference && price.Usage != simmodel.UsageAssumption {
 		return badRequest("%s 的价格用途应为 reference 或 assumption", label)
 	}
-	if price.Source != simmodel.SourceExample && price.Source != simmodel.SourceManual && price.Source != simmodel.SourceProvider {
-		return badRequest("%s 的价格来源应为 example、manual 或 provider", label)
+	if price.Source != simmodel.SourceExample && price.Source != simmodel.SourceManual &&
+		price.Source != simmodel.SourceAgent && price.Source != simmodel.SourceProvider {
+		return badRequest("%s 的价格来源应为 example、manual、agent 或 provider", label)
 	}
 	if err := validatePriceType(price, label, spot); err != nil {
 		return err
@@ -167,6 +168,8 @@ func validatePriceInput(price simmodel.PriceInput, label, expectedDate string, s
 		if err := validateProviderPrice(price, label, spot); err != nil {
 			return err
 		}
+	} else if price.MarketStatus != "" {
+		return badRequest("%s 的 market_status 仅供应商价格可填写", label)
 	}
 	if price.BusinessDate == "" {
 		return nil
@@ -206,7 +209,7 @@ func validateProviderPriceType(priceType, label string, spot bool) error {
 	return nil
 }
 
-// validateReferencePriceType 校验人工与示例价格使用所在位置的参考价类型。
+// validateReferencePriceType 校验人工、示例与 Agent 价格使用所在位置的参考价类型。
 func validateReferencePriceType(priceType, label string, spot bool) error {
 	if spot {
 		if priceType != simmodel.PriceTypeSpotReference {
@@ -222,6 +225,14 @@ func validateReferencePriceType(priceType, label string, spot bool) error {
 
 // validateProviderPrice 校验供应商来源价格的来源、口径与时间字段。
 func validateProviderPrice(price simmodel.PriceInput, label string, spot bool) error {
+	if price.MarketStatus != "" &&
+		price.MarketStatus != simmodel.MarketStatusAvailable &&
+		price.MarketStatus != simmodel.MarketStatusStale {
+		return badRequest("%s 的 market_status 应为 available 或 stale", label)
+	}
+	if price.MarketStatus == simmodel.MarketStatusStale && price.Usage != simmodel.UsageAssumption {
+		return badRequest("%s 的过期报价必须作为假设使用", label)
+	}
 	if price.DataSourceID == "" {
 		return badRequest("%s 的 data_source_id 不能为空", label)
 	}

@@ -45,6 +45,7 @@ const backendState = {
     available_at: "2027-03-01T14:35:00+08:00",
     received_at: "2027-03-01T16:10:00+08:00",
     revision: "spot-20270301-r1",
+    market_status: "available",
   },
   futures_start: {
     amount: "2300",
@@ -80,14 +81,20 @@ const backendScenario = {
       available_at: "2027-03-30T14:35:00+08:00",
       received_at: "2027-03-30T14:36:00+08:00",
       revision: "spot-20270330-r1",
+      market_status: "available",
     },
   },
   pricing_futures: {
     amount: "2450",
     business_date: "2027-03-30",
-    price_type: "futures_reference",
+    price_type: "futures_close",
     usage: "assumption",
-    source: "manual",
+    source: "provider",
+    data_source_id: "local-corn",
+    instrument: "C2705",
+    currency: "CNY",
+    unit: "元/吨",
+    market_status: "available",
   },
 };
 
@@ -119,6 +126,7 @@ const providerInput: SimulationRunInput = {
       availableAt: "2027-03-01T14:35:00+08:00",
       receivedAt: "2027-03-01T16:10:00+08:00",
       revision: "spot-20270301-r1",
+      marketStatus: "available",
     },
     futuresStart: { amount: "2300", usage: "reference", source: "example" },
     futuresContractCode: "C2705",
@@ -148,10 +156,21 @@ const providerInput: SimulationRunInput = {
             availableAt: "2027-03-30T14:35:00+08:00",
             receivedAt: "2027-03-30T14:36:00+08:00",
             revision: "spot-20270330-r1",
+            marketStatus: "available",
           },
         },
       ],
-      pricingFutures: { amount: "2450", usage: "assumption", source: "manual" },
+      pricingFutures: {
+        amount: "2450",
+        usage: "assumption",
+        source: "provider",
+        priceType: "futures_close",
+        dataSourceId: "local-corn",
+        instrument: "C2705",
+        currency: "CNY",
+        unit: "元/吨",
+        marketStatus: "available",
+      },
       selected: true,
     },
   ],
@@ -222,12 +241,19 @@ describe("runSimulation 供应商价格快照", () => {
           available_at: "2027-03-01T14:35:00+08:00",
           received_at: "2027-03-01T16:10:00+08:00",
           revision: "spot-20270301-r1",
+          market_status: "available",
         },
       },
       scenarios: [
         {
+          pricing_futures: {
+            source: "provider",
+            business_date: "2027-03-30",
+            market_status: "available",
+          },
           future_spot_prices: {
             "2027-03-30": {
+              business_date: "2027-03-30",
               price_type: "spot_quote",
               source: "provider",
               revision: "spot-20270330-r1",
@@ -242,11 +268,17 @@ describe("runSimulation 供应商价格快照", () => {
       priceType: "spot_quote",
       dataSourceId: "local-corn",
       revision: "spot-20270301-r1",
+      marketStatus: "available",
     });
     expect(outcome.submitted.scenarios[0]?.futureSpotPrices[0]?.price).toMatchObject({
       source: "provider",
       priceType: "spot_quote",
       revision: "spot-20270330-r1",
+      marketStatus: "available",
+    });
+    expect(outcome.submitted.scenarios[0]?.pricingFutures).toMatchObject({
+      source: "provider",
+      marketStatus: "available",
     });
 
     const record: SimulationRunRecord = {
@@ -262,8 +294,29 @@ describe("runSimulation 供应商价格快照", () => {
     await runSimulation(replayInput!);
     expect(bodies[1]).toMatchObject({
       rule_version: "corn_basis_sale_v1",
-      initial_state: { spot_start: { data_source_id: "local-corn", revision: "spot-20270301-r1" } },
-      scenarios: [{ future_spot_prices: { "2027-03-30": { revision: "spot-20270330-r1" } } }],
+      initial_state: {
+        spot_start: {
+          data_source_id: "local-corn",
+          revision: "spot-20270301-r1",
+          market_status: "available",
+        },
+      },
+      scenarios: [
+        {
+          pricing_futures: {
+            source: "provider",
+            business_date: "2027-03-30",
+            market_status: "available",
+          },
+          future_spot_prices: {
+            "2027-03-30": {
+              business_date: "2027-03-30",
+              revision: "spot-20270330-r1",
+              market_status: "available",
+            },
+          },
+        },
+      ],
     });
   });
 
@@ -281,6 +334,7 @@ describe("runSimulation 供应商价格快照", () => {
           priceType: "spot_quote",
           dataSourceId: "local-corn",
           revision: "spot-20270301-r1",
+          marketStatus: "stale",
         },
       },
     };
@@ -292,6 +346,143 @@ describe("runSimulation 供应商价格快照", () => {
       price_type: "spot_reference",
       usage: "reference",
       source: "manual",
+    });
+  });
+
+  it("过期报价的 stale 状态与假设用途随快照回读并复算保留", async () => {
+    const bodies: unknown[] = [];
+    const staleInput: SimulationRunInput = {
+      ...providerInput,
+      initialState: {
+        ...providerInput.initialState,
+        spotStart: {
+          ...providerInput.initialState.spotStart,
+          usage: "assumption",
+          marketStatus: "stale",
+        },
+      },
+      scenarios: [
+        {
+          ...providerInput.scenarios[0]!,
+          futureSpotPrices: [
+            {
+              date: "2027-03-30",
+              price: {
+                ...providerInput.scenarios[0]!.futureSpotPrices[0]!.price!,
+                usage: "assumption",
+                marketStatus: "stale",
+              },
+            },
+          ],
+          pricingFutures: {
+            amount: "2450",
+            usage: "assumption",
+            source: "provider",
+            priceType: "futures_close",
+            dataSourceId: "local-corn",
+            instrument: "C2705",
+            currency: "CNY",
+            unit: "元/吨",
+            marketStatus: "stale",
+          },
+        },
+      ],
+    };
+    const payload = runPayload();
+    payload.snapshot.input.initial_state.spot_start = {
+      ...payload.snapshot.input.initial_state.spot_start,
+      usage: "assumption",
+      market_status: "stale",
+    };
+    payload.snapshot.input.scenarios[0]!.future_spot_prices["2027-03-30"] = {
+      ...payload.snapshot.input.scenarios[0]!.future_spot_prices["2027-03-30"],
+      usage: "assumption",
+      market_status: "stale",
+    };
+    payload.snapshot.input.scenarios[0]!.pricing_futures = {
+      amount: "2450",
+      business_date: "2027-03-30",
+      price_type: "futures_close",
+      usage: "assumption",
+      source: "provider",
+      data_source_id: "local-corn",
+      instrument: "C2705",
+      currency: "CNY",
+      unit: "元/吨",
+      market_status: "stale",
+    };
+    stubPost(payload, bodies);
+
+    const outcome = await runSimulation(staleInput);
+    expect(bodies[0]).toMatchObject({
+      initial_state: {
+        spot_start: { source: "provider", usage: "assumption", market_status: "stale" },
+      },
+      scenarios: [
+        {
+          pricing_futures: {
+            source: "provider",
+            business_date: "2027-03-30",
+            usage: "assumption",
+            market_status: "stale",
+          },
+          future_spot_prices: {
+            "2027-03-30": {
+              source: "provider",
+              business_date: "2027-03-30",
+              usage: "assumption",
+              market_status: "stale",
+            },
+          },
+        },
+      ],
+    });
+    expect(outcome.submitted.initialState.spotStart).toMatchObject({
+      usage: "assumption",
+      marketStatus: "stale",
+    });
+    expect(outcome.submitted.scenarios[0]?.pricingFutures).toMatchObject({
+      source: "provider",
+      usage: "assumption",
+      marketStatus: "stale",
+    });
+    expect(outcome.submitted.scenarios[0]?.futureSpotPrices[0]?.price).toMatchObject({
+      source: "provider",
+      usage: "assumption",
+      marketStatus: "stale",
+    });
+
+    const record: SimulationRunRecord = {
+      seq: 1,
+      draftRevision: 4,
+      input: staleInput,
+      status: "ok",
+      error: null,
+      result: outcome,
+    };
+    const replayInput = buildReplayInput(record);
+    expect(replayInput).not.toBeNull();
+    await runSimulation(replayInput!);
+    expect(bodies[1]).toMatchObject({
+      initial_state: { spot_start: { market_status: "stale", usage: "assumption" } },
+      scenarios: [
+        {
+          pricing_futures: {
+            source: "provider",
+            business_date: "2027-03-30",
+            usage: "assumption",
+            market_status: "stale",
+          },
+          future_spot_prices: {
+            "2027-03-30": {
+              source: "provider",
+              business_date: "2027-03-30",
+              usage: "assumption",
+              market_status: "stale",
+            },
+          },
+        },
+      ],
     });
   });
 });

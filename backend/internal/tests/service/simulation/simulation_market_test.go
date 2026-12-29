@@ -17,6 +17,7 @@ func providerSpot(amount, date, usage string) *simmodel.PriceInput {
 		PriceType:       simmodel.PriceTypeSpotQuote,
 		Usage:           usage,
 		Source:          simmodel.SourceProvider,
+		MarketStatus:    simmodel.MarketStatusAvailable,
 		DataSourceID:    "local-corn",
 		ProviderQuoteID: "q-spot-" + date,
 		Instrument:      "corn",
@@ -39,6 +40,7 @@ func providerFutures(amount, date, usage string) *simmodel.PriceInput {
 		PriceType:       simmodel.PriceTypeFuturesClose,
 		Usage:           usage,
 		Source:          simmodel.SourceProvider,
+		MarketStatus:    simmodel.MarketStatusAvailable,
 		DataSourceID:    "local-corn",
 		ProviderQuoteID: "q-close-" + date,
 		Instrument:      "C2705",
@@ -48,6 +50,17 @@ func providerFutures(amount, date, usage string) *simmodel.PriceInput {
 		AvailableAt:     date + "T15:05:00+08:00",
 		ReceivedAt:      date + "T15:06:00+08:00",
 		Revision:        "close-" + date + "-r1",
+	}
+}
+
+// agentPrice 构造 Agent 来源的参考价格项。
+func agentPrice(amount, date, priceType, usage string) simmodel.PriceInput {
+	return simmodel.PriceInput{
+		Amount:       amount,
+		BusinessDate: date,
+		PriceType:    priceType,
+		Usage:        usage,
+		Source:       simmodel.SourceAgent,
 	}
 }
 
@@ -74,6 +87,109 @@ func mixedSourceRequest() simmodel.RunRequest {
 	}
 	req.Scenarios[1] = fall
 	return req
+}
+
+// TestService_Run_AgentPriceValidation 核对 Agent 来源沿用参考价来源的规则版本、类型、用途与日期校验。
+func TestService_Run_AgentPriceValidation(t *testing.T) {
+	t.Run("现货与期货参考价合法", func(t *testing.T) {
+		req := runRequest()
+		req.RuleVersion = simmodel.RuleVersionCornBasisSaleV1
+		req.InitialState.SpotStart = agentPrice(
+			"2380.00", "2027-03-01", simmodel.PriceTypeSpotReference, simmodel.UsageReference,
+		)
+		req.InitialState.FuturesStart = agentPrice(
+			"2300.00", "2027-03-01", simmodel.PriceTypeFuturesReference, simmodel.UsageReference,
+		)
+		future := agentPrice(
+			"2470.00", "2027-03-30", simmodel.PriceTypeSpotReference, simmodel.UsageAssumption,
+		)
+		req.Scenarios[0].FutureSpotPrices["2027-03-30"] = &future
+		pricing := agentPrice(
+			"2450.00", samplePricingDate, simmodel.PriceTypeFuturesReference, simmodel.UsageAssumption,
+		)
+		req.Scenarios[0].PricingFutures = &pricing
+
+		if _, err := simulation.NewService().Run(context.Background(), req); err != nil {
+			t.Fatalf("Agent 来源参考价应通过校验: %v", err)
+		}
+	})
+
+	t.Run("错误规则版本被拒", func(t *testing.T) {
+		req := runRequest()
+		req.RuleVersion = "corn_basis_sale_v999"
+		req.InitialState.SpotStart = agentPrice(
+			"2380.00", "2027-03-01", simmodel.PriceTypeSpotReference, simmodel.UsageReference,
+		)
+		_, err := simulation.NewService().Run(context.Background(), req)
+		wantErrCode(t, err, errcode.ErrSimulationRuleVersionUnsupported.Code)
+	})
+
+	t.Run("错误价格类型被拒", func(t *testing.T) {
+		req := runRequest()
+		req.InitialState.SpotStart = agentPrice(
+			"2380.00", "2027-03-01", simmodel.PriceTypeFuturesReference, simmodel.UsageReference,
+		)
+		_, err := simulation.NewService().Run(context.Background(), req)
+		wantErrCode(t, err, errcode.ErrBadRequest.Code)
+	})
+
+	t.Run("非法用途被拒", func(t *testing.T) {
+		req := runRequest()
+		req.InitialState.FuturesStart = agentPrice(
+			"2300.00", "2027-03-01", simmodel.PriceTypeFuturesReference, "forecast",
+		)
+		_, err := simulation.NewService().Run(context.Background(), req)
+		wantErrCode(t, err, errcode.ErrBadRequest.Code)
+	})
+
+	t.Run("业务日期不匹配被拒", func(t *testing.T) {
+		req := runRequest()
+		req.InitialState.SpotStart = agentPrice(
+			"2380.00", "2027-03-02", simmodel.PriceTypeSpotReference, simmodel.UsageReference,
+		)
+		_, err := simulation.NewService().Run(context.Background(), req)
+		wantErrCode(t, err, errcode.ErrBadRequest.Code)
+	})
+}
+
+// TestService_Run_LegacyPriceSourcesCompatible 核对 example、manual、provider 旧来源行为保持兼容。
+func TestService_Run_LegacyPriceSourcesCompatible(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(req *simmodel.RunRequest)
+	}{
+		{
+			name: "example",
+			change: func(req *simmodel.RunRequest) {
+				req.InitialState.SpotStart.Source = simmodel.SourceExample
+				req.InitialState.FuturesStart.Source = simmodel.SourceExample
+			},
+		},
+		{
+			name: "manual",
+			change: func(req *simmodel.RunRequest) {
+				req.InitialState.SpotStart.Source = simmodel.SourceManual
+				req.InitialState.FuturesStart.Source = simmodel.SourceManual
+			},
+		},
+		{
+			name: "provider",
+			change: func(req *simmodel.RunRequest) {
+				req.InitialState.SpotStart = *providerSpot("2380.00", "2027-03-01", simmodel.UsageReference)
+				req.InitialState.FuturesStart = *providerFutures("2300.00", "2027-03-01", simmodel.UsageReference)
+			},
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			req := runRequest()
+			tt.change(&req)
+			if _, err := simulation.NewService().Run(context.Background(), req); err != nil {
+				t.Fatalf("旧来源 %s 应保持兼容: %v", tt.name, err)
+			}
+		})
+	}
 }
 
 // TestService_Run_MixedSourcesAndReplay 核对混合来源计算、快照保留元数据与原快照复算一致。
@@ -150,6 +266,18 @@ func TestService_Run_ProviderPriceValidation(t *testing.T) {
 			}
 		}},
 		{"来源不在允许集合", func(req *simmodel.RunRequest) { req.InitialState.SpotStart.Source = "broker" }},
+		{"行情状态不在允许集合", func(req *simmodel.RunRequest) { req.InitialState.SpotStart.MarketStatus = "expired" }},
+		{"过期报价不能作为参考价", func(req *simmodel.RunRequest) {
+			req.InitialState.SpotStart.MarketStatus = simmodel.MarketStatusStale
+			req.InitialState.SpotStart.Usage = simmodel.UsageReference
+		}},
+		{"非供应商价格不能填写行情状态", func(req *simmodel.RunRequest) {
+			req.InitialState.SpotStart = simmodel.PriceInput{
+				Amount: "2380.00", BusinessDate: "2027-03-01",
+				PriceType: simmodel.PriceTypeSpotReference, Usage: simmodel.UsageReference,
+				Source: simmodel.SourceManual, MarketStatus: simmodel.MarketStatusAvailable,
+			}
+		}},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -189,7 +317,8 @@ func TestService_ExpandScenarios_ClearsProviderMetadata(t *testing.T) {
 	if changedSpot.Source != simmodel.SourceManual || changedSpot.PriceType != simmodel.PriceTypeSpotReference {
 		t.Fatalf("修改后的采购价应成为人工参考类型假设，实际 %+v", changedSpot)
 	}
-	if changedSpot.DataSourceID != "" || changedSpot.Revision != "" || changedSpot.ObservedAt != "" {
+	if changedSpot.DataSourceID != "" || changedSpot.Revision != "" || changedSpot.ObservedAt != "" ||
+		changedSpot.MarketStatus != "" {
 		t.Fatalf("修改后的采购价不应保留供应商元数据，实际 %+v", changedSpot)
 	}
 	if scenario.PricingFutures.Source != simmodel.SourceManual ||
@@ -200,5 +329,30 @@ func TestService_ExpandScenarios_ClearsProviderMetadata(t *testing.T) {
 	untouched := scenario.FutureSpotPrices["2027-03-15"]
 	if untouched.Source != simmodel.SourceProvider || untouched.Revision != "spot-2027-03-15-r1" {
 		t.Fatalf("未修改的采购价应沿用供应商来源与元数据，实际 %+v", untouched)
+	}
+}
+
+// TestService_Run_StaleMarketStatusPreserved 核对过期报价作为假设时快照保留状态、来源与可用时间。
+func TestService_Run_StaleMarketStatusPreserved(t *testing.T) {
+	req := mixedSourceRequest()
+	stale := providerSpot("2380.00", "2027-03-01", simmodel.UsageAssumption)
+	stale.MarketStatus = simmodel.MarketStatusStale
+	req.InitialState.SpotStart = *stale
+	svc := simulation.NewService()
+	result, err := svc.Run(context.Background(), req)
+	if err != nil {
+		t.Fatalf("过期报价作为假设应可运行: %v", err)
+	}
+	got := result.Snapshot.Input.InitialState.SpotStart
+	if got.MarketStatus != simmodel.MarketStatusStale || got.Source != simmodel.SourceProvider ||
+		got.Usage != simmodel.UsageAssumption || got.AvailableAt != stale.AvailableAt {
+		t.Fatalf("快照应保留 stale 状态、来源与可用时间: %+v", got)
+	}
+	replay, err := svc.Run(context.Background(), result.Snapshot.Input)
+	if err != nil {
+		t.Fatalf("按含 stale 状态的快照复算不应失败: %v", err)
+	}
+	if replay.SnapshotID != result.SnapshotID {
+		t.Fatalf("含 stale 状态的快照复算应得到相同指纹: %s vs %s", replay.SnapshotID, result.SnapshotID)
 	}
 }

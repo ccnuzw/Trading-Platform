@@ -75,16 +75,25 @@ export function SimulationField({
 }
 
 /**
- * 价格来源与用途标记：让人看出这个价是示例还是人工输入、是参考报价还是假设。
+ * 价格来源与用途标记：让人看出这个价来自示例、人工输入、供应商还是 Agent，以及是参考报价还是假设。
  *
  * @param props.price 价格来源与用途
  * @returns 标记
  */
-export function PriceSourceTag({ price }: { price: { source: PriceSource; usage: PriceUsage } }) {
+export function PriceSourceTag({
+  price,
+}: {
+  price: { source: PriceSource; usage: PriceUsage; marketStatus?: "available" | "stale" };
+}) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1 text-[0.68rem] text-muted-foreground">
-      <span className="rounded-full bg-muted px-1.5 py-0.5">{sourceLabel(price.source)}</span>
+      <span className="rounded-full bg-muted px-1.5 py-0.5">
+        {sourceLabel(price.source, price.usage)}
+      </span>
       <span className="rounded-full bg-muted px-1.5 py-0.5">{usageLabel(price.usage)}</span>
+      {price.marketStatus === "stale" ? (
+        <span className="rounded-full bg-muted px-1.5 py-0.5">已过期</span>
+      ) : null}
     </span>
   );
 }

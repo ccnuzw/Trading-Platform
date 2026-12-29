@@ -20,8 +20,9 @@ const (
 
 // 价格类型、用途与来源。
 //
-// 首期区分示例与人工输入，以及用户录入的参考价与未来假设；接入行情后增加供应商来源
-// 与供应商价格类型，价格项同时保留来源元数据（第三方数据设计第 2 节）。
+// 首期区分示例、人工输入与 Agent 生成的参考输入，以及参考价与未来假设；接入行情后
+// 增加供应商来源与供应商价格类型，价格项同时保留来源元数据与行情时效状态
+// （第三方数据设计第 2 节）。
 const (
 	// PriceTypeSpotReference 是现货参考价。
 	PriceTypeSpotReference = "spot_reference"
@@ -43,8 +44,14 @@ const (
 	SourceExample = "example"
 	// SourceManual 表示价格来自人工输入。
 	SourceManual = "manual"
+	// SourceAgent 表示价格来自 Agent 生成的参考输入。
+	SourceAgent = "agent"
 	// SourceProvider 表示价格来自已配置的行情供应商。
 	SourceProvider = "provider"
+	// MarketStatusAvailable 表示供应商报价在查询时点可用且未过期。
+	MarketStatusAvailable = "available"
+	// MarketStatusStale 表示供应商报价已超过来源时效标准，按假设采用时保留该状态。
+	MarketStatusStale = "stale"
 	// CurrencyCNY 是接入行情后价格的标准币种。
 	CurrencyCNY = "CNY"
 	// UnitYuanPerTon 是接入行情后价格的标准计价单位。
@@ -115,13 +122,16 @@ type PriceInput struct {
 	// BusinessDate 是价格对应的业务日期；日期已由所在位置的键确定时可省略，
 	// 填写时必须与之一致。
 	BusinessDate string `json:"business_date,omitempty"`
-	// PriceType 是价格类型；人工与示例为 spot_reference 或 futures_reference，
+	// PriceType 是价格类型；人工、示例与 Agent 为 spot_reference 或 futures_reference，
 	// 供应商价格为 spot_quote、futures_trade、futures_close 或 futures_settlement。
 	PriceType string `json:"price_type"`
 	// Usage 是价格用途，取 reference 或 assumption。
 	Usage string `json:"usage"`
-	// Source 是价格来源，取 example、manual 或 provider。
+	// Source 是价格来源，取 example、manual、agent 或 provider。
 	Source string `json:"source"`
+	// MarketStatus 是供应商报价的时效状态，仅 source=provider 时填写，
+	// 取 available 或 stale；stale 报价必须作为假设使用。
+	MarketStatus string `json:"market_status,omitempty"`
 	// DataSourceID 是行情来源标识，仅 source=provider 时填写。
 	DataSourceID string `json:"data_source_id,omitempty"`
 	// ProviderQuoteID 是供应商报价标识（若供应商提供）。
