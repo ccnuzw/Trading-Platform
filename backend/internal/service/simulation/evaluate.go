@@ -77,7 +77,7 @@ type EvalHedge struct {
 	CoveredTons int
 }
 
-// Model 把整数分金额转成对外传输的两位小数文本。
+// Model 把价格保留两位小数、金额四舍五入到元后转成十进制文本。
 func (a EvalAmounts) Model() *simmodel.Breakdown {
 	purchases := make([]simmodel.PlannedPurchase, 0, len(a.Purchases))
 	for _, item := range a.Purchases {
@@ -85,17 +85,17 @@ func (a EvalAmounts) Model() *simmodel.Breakdown {
 			Date:  item.Date,
 			Tons:  item.Tons,
 			Price: formatCents(item.Price),
-			Cost:  formatCents(item.Cost),
+			Cost:  formatYuan(item.Cost),
 		})
 	}
 	return &simmodel.Breakdown{
 		SaleUnitPrice:       formatCents(a.SaleUnitPrice),
-		SaleRevenue:         formatCents(a.SaleRevenue),
-		PurchasedCost:       formatCents(a.PurchasedCost),
-		PlannedPurchaseCost: formatCents(a.PlannedPurchaseCost),
-		TotalPurchaseCost:   formatCents(a.TotalPurchaseCost),
-		HedgePnL:            formatCents(a.HedgePnL),
-		GrossProfit:         formatCents(a.GrossProfit),
+		SaleRevenue:         formatYuan(a.SaleRevenue),
+		PurchasedCost:       formatYuan(a.PurchasedCost),
+		PlannedPurchaseCost: formatYuan(a.PlannedPurchaseCost),
+		TotalPurchaseCost:   formatYuan(a.TotalPurchaseCost),
+		HedgePnL:            formatYuan(a.HedgePnL),
+		GrossProfit:         formatYuan(a.GrossProfit),
 		HedgeLots:           a.HedgeLots,
 		UncoveredTons:       a.UncoveredTons,
 		PlannedPurchases:    purchases,

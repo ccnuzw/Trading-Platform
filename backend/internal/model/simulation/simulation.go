@@ -1,7 +1,7 @@
 // Package simulation 定义推演领域的输入、结果与接口类型。
 //
 // 本包不依赖任何 internal 包（A1）。数量用整数吨或整数手；价格与金额用十进制字符串
-// 传输（价格单位元/吨，金额单位元，最多两位小数）；业务日期用 YYYY-MM-DD，
+// 传输（价格单位元/吨，金额单位元，输入最多两位小数）；业务日期用 YYYY-MM-DD，
 // 时间戳用带时区偏移的 RFC 3339。
 package simulation
 
@@ -88,6 +88,9 @@ type RunRequest struct {
 type InitialState struct {
 	// StartDate 是推演起始日，也是起点采购价与起点期货价的业务日期。
 	StartDate string `json:"start_date"`
+	// PurchaseCutoffAt 是初始已采快照的成交截止时点，带时区的 RFC 3339 时间。
+	// 省略时由服务端固定为 StartDate 当日 00:00:00 Asia/Shanghai，并写回运行快照。
+	PurchaseCutoffAt string `json:"purchase_cutoff_at,omitempty"`
 	// PricingStartDate 是点价窗口开始日。
 	PricingStartDate string `json:"pricing_start_date"`
 	// PricingDeadline 是点价窗口截止日。

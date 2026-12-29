@@ -93,7 +93,7 @@ func digitsOnly(s string) bool {
 	return true
 }
 
-// formatCents 把整数分格式化成两位小数的十进制字符串。
+// formatCents 把整数分格式化成两位小数的十进制字符串，供价格及内部精度值使用。
 //
 // 直接在十进制数字串上插入小数点：转成无符号数取绝对值会在 int64 最小值处溢出。
 func formatCents(v int64) string {
@@ -112,6 +112,28 @@ func formatCents(v int64) string {
 		return "-" + whole + "." + frac
 	}
 	return whole + "." + frac
+}
+
+// formatYuan 把整数分金额按四舍五入输出为整元，避免逐笔舍入后再汇总。
+func formatYuan(v int64) string {
+	return formatWholeYuan(roundedYuan(v))
+}
+
+// formatWholeYuan 格式化已经按业务口径确定的整元金额。
+func formatWholeYuan(v int64) string {
+	return strconv.FormatInt(v, 10) + ".00"
+}
+
+// roundedYuan 返回整数分四舍五入到整元后的整数元，供比较与展示共用。
+func roundedYuan(v int64) int64 {
+	yuan := v / 100
+	remainder := v % 100
+	if remainder >= 50 {
+		yuan++
+	} else if remainder <= -50 {
+		yuan--
+	}
+	return yuan
 }
 
 // checkedAdd 返回 a+b；溢出时 ok 为 false。

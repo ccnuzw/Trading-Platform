@@ -197,9 +197,9 @@ func assertMockUATOrder(t *testing.T, service *simulation.Service, order mockUAT
 		t.Fatalf("Run() error: %v", err)
 	}
 	wantSnapshotIDs := map[string]string{
-		"MOCK-CORN-01": "snapshot_8409c21b32cb3109e8c260e83cb07781",
-		"MOCK-CORN-02": "snapshot_65b35eba66d2bab8bf03a8f5c143550d",
-		"MOCK-CORN-03": "snapshot_9b7aaebd04e1d1f5e36cb7d1aab34d29",
+		"MOCK-CORN-01": "snapshot_505e6d7375013b407b075f27437c2c91",
+		"MOCK-CORN-02": "snapshot_431746da96f2f8eb9719daa574fc0896",
+		"MOCK-CORN-03": "snapshot_d766c6cda7699c268141b5c1b817cc79",
 	}
 	if result.RunID == "" || result.SnapshotID != wantSnapshotIDs[order.MockID] || result.Snapshot.RuleVersion != simmodel.RuleVersionCornBasisSaleV1 {
 		t.Fatalf("run/snapshot identity or rule version mismatch: run=%q snapshot=%q want=%q rule=%q", result.RunID, result.SnapshotID, wantSnapshotIDs[order.MockID], result.Snapshot.RuleVersion)

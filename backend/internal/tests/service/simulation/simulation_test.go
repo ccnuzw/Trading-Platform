@@ -808,7 +808,7 @@ func TestService_Run_SwitchPointAdjacentPrices(t *testing.T) {
 		t.Fatalf("交点不能用分表示时不应给出持平价，实际 %s", point.TiePrice)
 	}
 	assertAmount(t, "较低可输入价格", point.AdjacentBelowPrice, "2350.00")
-	assertAmount(t, "较高可输入价格", point.AdjacentAbovePrice, "2350.01")
+	assertAmount(t, "较高可输入价格", point.AdjacentAbovePrice, "2351.00")
 	if point.BelowStrategyID != "A" || point.AboveStrategyID != "B" {
 		t.Fatalf("2350.00 处 A 应占优、2350.01 处 B 应占优，实际 below=%s above=%s",
 			point.BelowStrategyID, point.AboveStrategyID)

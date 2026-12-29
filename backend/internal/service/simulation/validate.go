@@ -61,10 +61,56 @@ func validateInitialState(state simmodel.InitialState) error {
 	if err := validateStateDates(state); err != nil {
 		return err
 	}
+	if err := validatePurchaseCutoff(state); err != nil {
+		return err
+	}
 	if err := validateStateNumbers(state); err != nil {
 		return err
 	}
 	return validateStatePrices(state)
+}
+
+// validatePurchaseCutoff 校验或补齐已采快照截止时点，避免计算依赖运行时日期。
+func validatePurchaseCutoff(state simmodel.InitialState) error {
+	if state.PurchaseCutoffAt == "" {
+		return nil
+	}
+	cutoff, err := time.Parse(time.RFC3339, state.PurchaseCutoffAt)
+	if err != nil {
+		return badRequest("initial_state.purchase_cutoff_at 必须是带时区偏移的 RFC 3339 时间")
+	}
+	start, err := time.ParseInLocation(dateLayout, state.StartDate, shanghaiLocation())
+	if err != nil {
+		return badRequest("初始状态 start_date 不是合法日期")
+	}
+	if !cutoff.Equal(start) {
+		return badRequest("initial_state.purchase_cutoff_at 必须是 start_date 当日 00:00:00 Asia/Shanghai")
+	}
+	return nil
+}
+
+func shanghaiLocation() *time.Location {
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		// Go 的时区数据库通常随运行时提供；固定 +08:00 保证脱离系统 tzdata 也可复现。
+		return time.FixedZone("Asia/Shanghai", 8*60*60)
+	}
+	return location
+}
+
+// normalizeInitialState 固定截止时点并返回可写入快照的初始状态。
+func normalizeInitialState(state simmodel.InitialState) simmodel.InitialState {
+	if state.PurchaseCutoffAt == "" {
+		start, err := time.ParseInLocation(dateLayout, state.StartDate, shanghaiLocation())
+		if err == nil {
+			state.PurchaseCutoffAt = start.Format(time.RFC3339)
+		}
+		return state
+	}
+	if cutoff, err := time.Parse(time.RFC3339, state.PurchaseCutoffAt); err == nil {
+		state.PurchaseCutoffAt = cutoff.In(shanghaiLocation()).Format(time.RFC3339)
+	}
+	return state
 }
 
 // validateStateDates 校验初始状态的日期格式与先后顺序。

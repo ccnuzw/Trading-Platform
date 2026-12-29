@@ -150,7 +150,7 @@ type StrategyEntry struct {
 
 // Breakdown 是一个有效组合的金额明细。
 //
-// 所有金额为两位小数的十进制字符串，单位元；价格为元/吨。
+// 金额字段为四舍五入到整元的十进制字符串（保留 .00），单位元；价格为元/吨并保留分精度。
 type Breakdown struct {
 	// SaleUnitPrice 是销售单价，等于点价日期货参考价加合同基差。
 	SaleUnitPrice string `json:"sale_unit_price"`

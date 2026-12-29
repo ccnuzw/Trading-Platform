@@ -92,6 +92,7 @@ func prepareRun(req simmodel.RunRequest) (*runPlan, error) {
 	}
 	// 2. 方案按实际动作去重：相同动作只算一次，别名解析到代表方案
 	effective, aliases := dedupeStrategies(req.Strategies, req.InitialState.ContractMultiplier)
+	req.InitialState = normalizeInitialState(req.InitialState)
 	plan := &runPlan{
 		request:     req,
 		state:       req.InitialState,
@@ -404,12 +405,12 @@ func rankValid(evals []EvalResult) ([]int, map[int]int) {
 		}
 	}
 	sort.SliceStable(order, func(i, j int) bool {
-		return evals[order[i]].Amounts.GrossProfit > evals[order[j]].Amounts.GrossProfit
+		return roundedYuan(evals[order[i]].Amounts.GrossProfit) > roundedYuan(evals[order[j]].Amounts.GrossProfit)
 	})
 	ranks := make(map[int]int, len(order))
 	rank := 0
 	for position, index := range order {
-		if position == 0 || evals[index].Amounts.GrossProfit != evals[order[position-1]].Amounts.GrossProfit {
+		if position == 0 || roundedYuan(evals[index].Amounts.GrossProfit) != roundedYuan(evals[order[position-1]].Amounts.GrossProfit) {
 			rank = position + 1
 		}
 		ranks[index] = rank
@@ -437,7 +438,7 @@ func validEntry(plan *runPlan, evals []EvalResult, index, rank int) simmodel.Str
 		entry.BaselineIssues = baseline.Issues
 		return entry
 	}
-	delta, ok := checkedSub(evals[index].Amounts.GrossProfit, baseline.Amounts.GrossProfit)
+	_, ok := checkedSub(roundedYuan(evals[index].Amounts.GrossProfit), roundedYuan(baseline.Amounts.GrossProfit))
 	if !ok {
 		entry.BaselineStatus = simmodel.BaselineUnavailable
 		entry.BaselineIssues = []simmodel.Issue{{
@@ -448,7 +449,7 @@ func validEntry(plan *runPlan, evals []EvalResult, index, rank int) simmodel.Str
 		return entry
 	}
 	entry.BaselineStatus = simmodel.BaselineComparable
-	entry.BaselineDelta = formatCents(delta)
+	entry.BaselineDelta = formatWholeYuan(roundedYuan(evals[index].Amounts.GrossProfit) - roundedYuan(baseline.Amounts.GrossProfit))
 	return entry
 }
 
@@ -502,11 +503,11 @@ func buildSummary(strategyID string, index int, computations []scenarioComputati
 		summary.MissingScenarioIDs = missing
 		return summary
 	}
-	summary.MinGrossProfit = formatCents(lowest)
-	summary.MaxGrossProfit = formatCents(highest)
+	summary.MinGrossProfit = formatWholeYuan(roundedYuan(lowest))
+	summary.MaxGrossProfit = formatWholeYuan(roundedYuan(highest))
 	// 区间跨度是派生数据：真溢出时宁可不给，也不显示回绕后的数字。
-	if spread, ok := checkedSub(highest, lowest); ok {
-		summary.GrossProfitRange = formatCents(spread)
+	if spread, ok := checkedSub(roundedYuan(highest), roundedYuan(lowest)); ok {
+		summary.GrossProfitRange = formatWholeYuan(spread)
 	}
 	return summary
 }
