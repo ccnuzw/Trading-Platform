@@ -267,6 +267,43 @@ describe("askWorkbenchAgent", () => {
     });
   });
 
+  it("sends Agent price business dates for all three price positions", async () => {
+    let body: unknown;
+    http.post = (async (_url: string, data?: unknown) => {
+      body = data;
+      return { data: { code: 0, msg: "ok", data: { answer: "ok", model: "m", tools: [] } } };
+    }) as typeof http.post;
+    const draft = cornSampleDraft();
+    draft.initialState.startDate = "2027-03-01";
+    draft.initialState.spotStart = { amount: "2390", usage: "reference", source: "agent" };
+    const scenario = draft.scenarios[0]!;
+    scenario.pricingDate = "2027-03-30";
+    scenario.futureSpotPrices = [
+      { date: "2027-04-02", price: { amount: "2480", usage: "assumption", source: "agent" } },
+    ];
+    scenario.pricingFutures = { amount: "2460", usage: "assumption", source: "agent" };
+    draft.scenarios = [scenario];
+    const input = assembleRunInput(draft, 4).input;
+
+    await askWorkbenchAgent("分析", input, 4, null);
+
+    expect(body).toMatchObject({
+      draft: {
+        initial_state: {
+          spot_start: { source: "agent", business_date: "2027-03-01" },
+        },
+        scenarios: [
+          {
+            future_spot_prices: {
+              "2027-04-02": { source: "agent", business_date: "2027-04-02" },
+            },
+            pricing_futures: { source: "agent", business_date: "2027-03-30" },
+          },
+        ],
+      },
+    });
+  });
+
   it("rejects a selected run without snapshot_id before sending the HTTP request", async () => {
     let requestCount = 0;
     http.post = (async () => {

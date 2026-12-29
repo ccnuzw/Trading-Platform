@@ -447,8 +447,8 @@ export function AnalysisSection({ draft, onChange, outcome }: AnalysisSectionPro
                     </span>
                     {scenario.pricingFutures && (
                       <span className="text-muted-foreground">
-                        {sourceLabel(scenario.pricingFutures.source)}·
-                        {usageLabel(scenario.pricingFutures.usage)}
+                        {sourceLabel(scenario.pricingFutures.source, scenario.pricingFutures.usage)}
+                        ·{usageLabel(scenario.pricingFutures.usage)}
                       </span>
                     )}
                     {scenario.pricingFutures?.source === "provider" && (
@@ -468,7 +468,8 @@ export function AnalysisSection({ draft, onChange, outcome }: AnalysisSectionPro
                       </span>
                       {item.price && (
                         <span>
-                          {sourceLabel(item.price.source)}·{usageLabel(item.price.usage)}
+                          {sourceLabel(item.price.source, item.price.usage)}·
+                          {usageLabel(item.price.usage)}
                         </span>
                       )}
                       {item.price?.source === "provider" && (

@@ -26,6 +26,7 @@ import {
   runRevisionText,
   selectLatestRun,
   selectResultRun,
+  sourceLabel,
   summarizeSwitchPoint,
   type SimulationRunRecord,
 } from "@/lib/simulation";
@@ -85,6 +86,16 @@ describe("金额格式化", () => {
     expect(formatSignedAmount("-840000.00")).toBe("-840,000.00");
     expect(formatSignedAmount("0.00")).toBe("0.00");
     expect(formatSignedAmount("-0.00")).toBe("0.00");
+  });
+});
+
+describe("价格来源标签", () => {
+  it("区分示例、人工、供应商与 Agent 来源", () => {
+    expect(sourceLabel("example")).toBe("示例");
+    expect(sourceLabel("manual")).toBe("人工输入");
+    expect(sourceLabel("provider")).toBe("供应商");
+    expect(sourceLabel("agent", "reference")).toBe("Agent建议");
+    expect(sourceLabel("agent", "assumption")).toBe("Agent假设");
   });
 });
 

@@ -92,10 +92,12 @@ describe("行情文案与状态", () => {
       receivedAt: "2027-03-01T16:10:00+08:00",
       currency: "CNY",
       unit: "元/吨",
+      marketStatus: "available",
     });
     expect(detail).toContain("来源 local-corn");
     expect(detail).toContain("修订 r1");
     expect(detail).toContain("观测 2027-03-01T14:30:00+08:00");
+    expect(detail).toContain("状态 可用");
     expect(detail).toContain("CNY 元/吨");
     expect(providerPriceDetail({ amount: "1", usage: "reference", source: "manual" })).toBe("");
   });
@@ -223,6 +225,7 @@ describe("quoteToPrice 与 adoptMarketQuote", () => {
       availableAt: "2027-03-01T14:35:00+08:00",
       receivedAt: "2027-03-01T16:10:00+08:00",
       revision: "spot-20270301-r1",
+      marketStatus: "available",
     });
   });
 
@@ -230,6 +233,8 @@ describe("quoteToPrice 与 adoptMarketQuote", () => {
     const stale = quoteToPrice(availableQuote({ status: "stale" }), initialTarget, "local-corn");
     expect(stale?.usage).toBe("assumption");
     expect(stale?.source).toBe("provider");
+    expect(stale?.marketStatus).toBe("stale");
+    expect(providerPriceDetail(stale!)).toContain("状态 已过期");
     expect(
       quoteToPrice(availableQuote({ status: "missing", amount: "" }), initialTarget, "s"),
     ).toBeNull();

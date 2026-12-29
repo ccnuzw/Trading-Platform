@@ -22,10 +22,10 @@ import (
 )
 
 const (
-	maxToolCalls          = 8
-	agentTimeout          = 45 * time.Second
-	refLifetime           = 10 * time.Minute
-	agentSetPriceRevision = "agent:set_price"
+	maxToolCalls       = 8
+	agentTimeout       = 45 * time.Second
+	refLifetime        = 10 * time.Minute
+	cornSpotInstrument = "corn"
 )
 
 // ModelResolver 返回当前用户已选择且可用的文本模型。
@@ -119,9 +119,11 @@ type runContext struct {
 	now       func() time.Time
 }
 type quoteReference struct {
-	value     marketmodel.Quote
-	sourceID  string
-	expiresAt time.Time
+	value        marketmodel.Quote
+	sourceID     string
+	businessDate string
+	expiresAt    time.Time
+	used         bool
 }
 type proposalReference struct {
 	value     proposal
@@ -263,7 +265,7 @@ func RegisteredTools() []llm.Tool {
 	return []llm.Tool{
 		{Name: "get_simulation_context", Description: "读取本次请求绑定的草稿或已选运行摘要", Parameters: json.RawMessage(`{"type":"object","properties":{"selection":{"type":"string","enum":["draft","selected_run"]}},"required":["selection"],"additionalProperties":false}`)},
 		{Name: "query_market_quotes", Description: "查询服务端配置来源中的标准化行情", Parameters: json.RawMessage(`{"type":"object","properties":{"data_source_id":{"type":"string","minLength":1},"instrument":{"type":"string","minLength":1},"price_type":{"type":"string","enum":["spot_quote","futures_trade","futures_close","futures_settlement"]},"region":{"type":"string"},"quote_basis":{"type":"string"},"business_date":{"type":"string"},"as_of":{"type":"string"}},"required":["data_source_id","instrument","price_type"],"additionalProperties":false}`)},
-		{Name: "propose_simulation_changes", Description: "基于草稿或已选运行提出独立输入变化", Parameters: json.RawMessage(`{"type":"object","properties":{"selection":{"type":"string","enum":["draft","selected_run"]},"changes":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"operation":{"type":"string","enum":["set_price","use_quote"]},"field":{"type":"string","enum":["spot_start","futures_start","future_spot","pricing_futures"]},"scenario_id":{"type":"string"},"date":{"type":"string"},"amount":{"type":"string"},"quote_ref":{"type":"string"}},"required":["operation","field"],"additionalProperties":false}}},"required":["selection","changes"],"additionalProperties":false}`)},
+		{Name: "propose_simulation_changes", Description: "基于草稿或已选运行提出独立输入变化", Parameters: json.RawMessage(`{"type":"object","properties":{"selection":{"type":"string","enum":["draft","selected_run"]},"changes":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"operation":{"type":"string","enum":["set_price","use_quote","replace_strategy","add_scenario","add_strategy"]},"field":{"type":"string","enum":["spot_start","futures_start","future_spot","pricing_futures"]},"scenario_id":{"type":"string"},"strategy_id":{"type":"string"},"date":{"type":"string"},"amount":{"type":"string"},"quote_ref":{"type":"string"},"accept_stale_as_assumption":{"type":"boolean"},"purchase_batches":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"date":{"type":"string"},"tons":{"type":"integer"}},"required":["date","tons"],"additionalProperties":false}},"target_hedge_tons":{"type":"integer"},"scenario":{"type":"object","properties":{"name":{"type":"string"},"pricing_date":{"type":"string"},"future_spot_prices":{"type":"object","additionalProperties":{"anyOf":[{"type":"null"},{"type":"object","properties":{"amount":{"type":"string"},"business_date":{"type":"string"},"price_type":{"type":"string"},"usage":{"type":"string"},"source":{"type":"string"},"data_source_id":{"type":"string"},"provider_quote_id":{"type":"string"},"instrument":{"type":"string"},"region":{"type":"string"},"quote_basis":{"type":"string"},"currency":{"type":"string"},"unit":{"type":"string"},"observed_at":{"type":"string"},"available_at":{"type":"string"},"received_at":{"type":"string"},"revision":{"type":"string"},"market_status":{"type":"string","enum":["available","stale"]}},"required":["amount","price_type","usage","source"],"additionalProperties":false}]}},"pricing_futures":{"anyOf":[{"type":"null"},{"type":"object","properties":{"amount":{"type":"string"},"business_date":{"type":"string"},"price_type":{"type":"string"},"usage":{"type":"string"},"source":{"type":"string"},"data_source_id":{"type":"string"},"provider_quote_id":{"type":"string"},"instrument":{"type":"string"},"region":{"type":"string"},"quote_basis":{"type":"string"},"currency":{"type":"string"},"unit":{"type":"string"},"observed_at":{"type":"string"},"available_at":{"type":"string"},"received_at":{"type":"string"},"revision":{"type":"string"},"market_status":{"type":"string","enum":["available","stale"]}},"required":["amount","price_type","usage","source"],"additionalProperties":false}]}},"required":["name","pricing_date"],"additionalProperties":false},"strategy":{"type":"object","properties":{"name":{"type":"string"},"purchase_batches":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"date":{"type":"string"},"tons":{"type":"integer"}},"required":["date","tons"],"additionalProperties":false}},"target_hedge_tons":{"type":"integer"}},"required":["name","purchase_batches","target_hedge_tons"],"additionalProperties":false}},"required":["operation"],"additionalProperties":false}}},"required":["selection","changes"],"additionalProperties":false}`)},
 		{Name: "run_simulation", Description: "运行当前快照或有效提案的独立试算", Parameters: json.RawMessage(`{"type":"object","properties":{"selection":{"type":"string","enum":["draft","selected_run","trial"]},"proposal_ref":{"type":"string","minLength":1}},"required":["selection"],"additionalProperties":false}`)},
 	}
 }
@@ -281,12 +283,29 @@ type quoteArgs struct {
 	AsOf         string `json:"as_of"`
 }
 type change struct {
-	Operation  string `json:"operation"`
-	Field      string `json:"field"`
-	ScenarioID string `json:"scenario_id"`
-	Date       string `json:"date"`
-	Amount     string `json:"amount"`
-	QuoteRef   string `json:"quote_ref"`
+	Operation               string                   `json:"operation"`
+	Field                   string                   `json:"field"`
+	ScenarioID              string                   `json:"scenario_id"`
+	StrategyID              string                   `json:"strategy_id"`
+	Date                    string                   `json:"date"`
+	Amount                  string                   `json:"amount"`
+	QuoteRef                string                   `json:"quote_ref"`
+	AcceptStaleAsAssumption *bool                    `json:"accept_stale_as_assumption"`
+	PurchaseBatches         []simmodel.PurchaseBatch `json:"purchase_batches"`
+	TargetHedgeTons         *int                     `json:"target_hedge_tons"`
+	Scenario                *scenarioInput           `json:"scenario"`
+	Strategy                *strategyInput           `json:"strategy"`
+}
+type scenarioInput struct {
+	Name             string                          `json:"name"`
+	PricingDate      string                          `json:"pricing_date"`
+	FutureSpotPrices map[string]*simmodel.PriceInput `json:"future_spot_prices"`
+	PricingFutures   *simmodel.PriceInput            `json:"pricing_futures"`
+}
+type strategyInput struct {
+	Name            string                   `json:"name"`
+	PurchaseBatches []simmodel.PurchaseBatch `json:"purchase_batches"`
+	TargetHedgeTons *int                     `json:"target_hedge_tons"`
 }
 type proposeArgs struct {
 	Selection string   `json:"selection"`
@@ -304,7 +323,7 @@ func (s *Service) execute(ctx context.Context, state *runContext, name, raw stri
 	case "query_market_quotes":
 		return s.executeQuoteTool(ctx, state, raw)
 	case "propose_simulation_changes":
-		return executeProposalTool(state, raw)
+		return s.executeProposalTool(ctx, state, raw)
 	case "run_simulation":
 		return s.executeRunTool(ctx, state, raw)
 	default:
@@ -365,11 +384,11 @@ func (s *Service) executeQuoteTool(ctx context.Context, state *runContext, raw s
 		return nil, errcode.ErrMarketUpstreamUnavailable
 	}
 	ref := newRef()
-	state.quotes[ref] = quoteReference{value: result.Quotes[0], sourceID: args.DataSourceID, expiresAt: state.now().Add(refLifetime)}
+	state.quotes[ref] = quoteReference{value: result.Quotes[0], sourceID: args.DataSourceID, businessDate: result.BusinessDate, expiresAt: state.now().Add(refLifetime)}
 	return encode(map[string]any{"result": result, "quote_ref": ref}), nil
 }
 
-func executeProposalTool(state *runContext, raw string) (json.RawMessage, error) {
+func (s *Service) executeProposalTool(ctx context.Context, state *runContext, raw string) (json.RawMessage, error) {
 	var args proposeArgs
 	if err := decodeStrict(raw, &args); err != nil || args.Selection == "" {
 		return nil, invalidArgs(err)
@@ -387,15 +406,32 @@ func executeProposalTool(state *runContext, raw string) (json.RawMessage, error)
 		return nil, invalidArgs(nil)
 	}
 	changes := make([]string, 0, len(args.Changes))
+	pendingQuotes := map[string]bool{}
 	for _, item := range args.Changes {
-		if err := applyChange(&base, item, state.quotes, state.now); err != nil {
+		if err := applyChange(&base, item, state.quotes, pendingQuotes, state.now); err != nil {
 			return nil, err
 		}
 		changes = append(changes, changeLabel(item))
 	}
+	if s.simulation == nil {
+		return nil, errcode.ErrDependencyUnavailable
+	}
+	validated, err := s.simulation.Run(ctx, cloneRunRequest(base))
+	if err != nil {
+		return nil, err
+	}
+	for quoteID := range pendingQuotes {
+		quoteRef := state.quotes[quoteID]
+		quoteRef.used = true
+		state.quotes[quoteID] = quoteRef
+	}
+	validation := summarizeProposalValidation(validated)
 	ref := newRef()
-	state.proposals[ref] = proposalReference{value: proposal{input: base, changes: changes, baseRunID: baseRunID}, expiresAt: state.now().Add(refLifetime)}
-	return encode(map[string]any{"proposal_ref": ref, "changes": changes, "base_run_id": baseRunID, "draft_revision": base.DraftRevision}), nil
+	state.proposals[ref] = proposalReference{value: proposal{input: validated.Snapshot.Input, changes: changes, baseRunID: baseRunID}, expiresAt: state.now().Add(refLifetime)}
+	return encode(map[string]any{
+		"proposal_ref": ref, "changes": changes, "base_run_id": baseRunID,
+		"draft_revision": base.DraftRevision, "validation": validation, "issues": validation.Issues,
+	}), nil
 }
 
 func (s *Service) executeRunTool(ctx context.Context, state *runContext, raw string) (json.RawMessage, error) {
@@ -549,12 +585,62 @@ func resultRuleVersion(data json.RawMessage) string {
 	_ = json.Unmarshal(data, &v)
 	return v.RuleVersion
 }
-func changeLabel(item change) string {
-	return strings.Join([]string{item.Operation, item.Field, item.ScenarioID, item.Date, item.Amount}, " ")
+
+type proposalValidation struct {
+	Status string           `json:"status"`
+	Issues []simmodel.Issue `json:"issues"`
 }
 
-func applyChange(input *simmodel.RunRequest, item change, quotes map[string]quoteReference, now func() time.Time) error {
+func summarizeProposalValidation(result *simmodel.RunResult) proposalValidation {
+	validation := proposalValidation{Status: simmodel.StatusValid, Issues: []simmodel.Issue{}}
+	hasMissing := false
+	for _, scenario := range result.ScenarioResults {
+		for _, entry := range scenario.Entries {
+			switch entry.Status {
+			case simmodel.StatusConstraintViolation:
+				validation.Status = simmodel.StatusConstraintViolation
+			case simmodel.StatusMissingOrInvalidInput:
+				hasMissing = true
+			}
+			validation.Issues = append(validation.Issues, entry.Issues...)
+		}
+	}
+	if validation.Status != simmodel.StatusConstraintViolation && hasMissing {
+		validation.Status = simmodel.StatusMissingOrInvalidInput
+	}
+	return validation
+}
+
+func changeLabel(item change) string {
+	parts := []string{item.Operation}
+	for _, value := range []string{item.Field, item.ScenarioID, item.StrategyID, item.Date, item.Amount} {
+		if value != "" {
+			parts = append(parts, value)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func applyChange(input *simmodel.RunRequest, item change, quotes map[string]quoteReference, pending map[string]bool, now func() time.Time) error {
+	switch item.Operation {
+	case "set_price", "use_quote":
+		return applyPriceChange(input, item, quotes, pending, now)
+	case "replace_strategy":
+		return replaceStrategy(input, item)
+	case "add_scenario":
+		return addScenario(input, item)
+	case "add_strategy":
+		return addStrategy(input, item)
+	default:
+		return invalidArgs(nil)
+	}
+}
+
+func applyPriceChange(input *simmodel.RunRequest, item change, quotes map[string]quoteReference, pending map[string]bool, now func() time.Time) error {
 	if item.Field != "spot_start" && item.Field != "futures_start" && item.Field != "future_spot" && item.Field != "pricing_futures" {
+		return invalidArgs(nil)
+	}
+	if item.StrategyID != "" || item.PurchaseBatches != nil || item.TargetHedgeTons != nil || item.Scenario != nil || item.Strategy != nil {
 		return invalidArgs(nil)
 	}
 	if item.Field == "future_spot" {
@@ -562,7 +648,7 @@ func applyChange(input *simmodel.RunRequest, item change, quotes map[string]quot
 			return invalidArgs(nil)
 		}
 	}
-	price, err := changePrice(item, quotes, now)
+	price, err := changePrice(*input, item, quotes, pending, now)
 	if err != nil {
 		return err
 	}
@@ -572,41 +658,297 @@ func applyChange(input *simmodel.RunRequest, item change, quotes map[string]quot
 	return applyScenarioPrice(input, item, price)
 }
 
-func changePrice(item change, quotes map[string]quoteReference, now func() time.Time) (simmodel.PriceInput, error) {
+func changePrice(input simmodel.RunRequest, item change, quotes map[string]quoteReference, pending map[string]bool, now func() time.Time) (simmodel.PriceInput, error) {
+	usage := simmodel.UsageAssumption
+	if item.Field == "spot_start" || item.Field == "futures_start" {
+		usage = simmodel.UsageReference
+	}
 	switch item.Operation {
 	case "set_price":
-		if item.Amount == "" || item.QuoteRef != "" {
-			return simmodel.PriceInput{}, invalidArgs(nil)
-		}
-		priceType := simmodel.PriceTypeSpotReference
-		if strings.Contains(item.Field, "futures") {
-			priceType = simmodel.PriceTypeFuturesReference
-		}
-		usage := simmodel.UsageAssumption
-		if item.Field == "spot_start" || item.Field == "futures_start" {
-			usage = simmodel.UsageReference
-		}
-		// 核心价格来源枚举尚无 agent；保留兼容的 manual 来源，并用 revision 明确标记
-		// 这是 Agent 的 set_price 建议，避免快照在追溯时被误认为用户人工录入。
-		return simmodel.PriceInput{
-			Amount: item.Amount, PriceType: priceType, Usage: usage,
-			Source: simmodel.SourceManual, Revision: agentSetPriceRevision,
-		}, nil
+		return agentSetPrice(item, usage)
 	case "use_quote":
-		ref, ok := quotes[item.QuoteRef]
-		if !ok || now().After(ref.expiresAt) || ref.value.Status != marketmodel.StatusAvailable || ref.value.Amount == "" {
-			return simmodel.PriceInput{}, unavailable()
-		}
-		return simmodel.PriceInput{
-			Amount: ref.value.Amount, PriceType: ref.value.PriceType, Usage: simmodel.UsageAssumption,
-			Source: simmodel.SourceProvider, DataSourceID: ref.sourceID, ProviderQuoteID: ref.value.ProviderQuoteID,
-			Instrument: ref.value.Instrument, Region: ref.value.Region, QuoteBasis: ref.value.QuoteBasis,
-			Currency: ref.value.Currency, Unit: ref.value.Unit, ObservedAt: ref.value.ObservedAt,
-			AvailableAt: ref.value.AvailableAt, ReceivedAt: ref.value.ReceivedAt, Revision: ref.value.Revision,
-		}, nil
+		return quotePrice(input, item, quotes, pending, now)
 	default:
 		return simmodel.PriceInput{}, invalidArgs(nil)
 	}
+}
+
+func agentSetPrice(item change, usage string) (simmodel.PriceInput, error) {
+	if item.Amount == "" || item.QuoteRef != "" || item.AcceptStaleAsAssumption != nil || !validAgentPriceAmount(item.Amount) {
+		return simmodel.PriceInput{}, invalidArgs(nil)
+	}
+	priceType := simmodel.PriceTypeSpotReference
+	if strings.Contains(item.Field, "futures") {
+		priceType = simmodel.PriceTypeFuturesReference
+	}
+	return simmodel.PriceInput{Amount: item.Amount, PriceType: priceType, Usage: usage, Source: simmodel.SourceAgent}, nil
+}
+
+func quotePrice(input simmodel.RunRequest, item change, quotes map[string]quoteReference, pending map[string]bool, now func() time.Time) (simmodel.PriceInput, error) {
+	if item.QuoteRef == "" || item.Amount != "" {
+		return simmodel.PriceInput{}, invalidArgs(nil)
+	}
+	ref, ok := quotes[item.QuoteRef]
+	if !ok || ref.used || pending[item.QuoteRef] || now().After(ref.expiresAt) {
+		return simmodel.PriceInput{}, unavailable()
+	}
+	quote := ref.value
+	if quote.Amount == "" || (quote.Status != marketmodel.StatusAvailable && quote.Status != marketmodel.StatusStale) {
+		return simmodel.PriceInput{}, unavailable()
+	}
+	usage, err := quoteUsage(item, quote.Status)
+	if err != nil {
+		return simmodel.PriceInput{}, err
+	}
+	if err := validateQuoteTarget(input, item, ref); err != nil {
+		return simmodel.PriceInput{}, err
+	}
+	pending[item.QuoteRef] = true
+	return simmodel.PriceInput{
+		Amount: quote.Amount, PriceType: quote.PriceType, Usage: usage, Source: simmodel.SourceProvider,
+		MarketStatus: quote.Status, DataSourceID: ref.sourceID, ProviderQuoteID: quote.ProviderQuoteID,
+		Instrument: quote.Instrument, Region: quote.Region, QuoteBasis: quote.QuoteBasis,
+		Currency: quote.Currency, Unit: quote.Unit, ObservedAt: quote.ObservedAt,
+		AvailableAt: quote.AvailableAt, ReceivedAt: quote.ReceivedAt, Revision: quote.Revision,
+	}, nil
+}
+
+func quoteUsage(item change, status string) (string, error) {
+	if status == marketmodel.StatusStale {
+		if item.AcceptStaleAsAssumption == nil || !*item.AcceptStaleAsAssumption {
+			return "", invalidArgs(nil)
+		}
+		return simmodel.UsageAssumption, nil
+	}
+	if item.AcceptStaleAsAssumption != nil && *item.AcceptStaleAsAssumption {
+		return "", invalidArgs(nil)
+	}
+	if item.Field == "spot_start" || item.Field == "futures_start" {
+		return simmodel.UsageReference, nil
+	}
+	return simmodel.UsageAssumption, nil
+}
+
+func validateQuoteTarget(input simmodel.RunRequest, item change, ref quoteReference) error {
+	if expectedDate, ok := quoteTargetDate(input, item); ok && ref.businessDate != "" && expectedDate != "" && ref.businessDate != expectedDate {
+		return invalidArgs(nil)
+	}
+	if item.Field == "spot_start" || item.Field == "future_spot" {
+		return validateSpotQuoteTarget(input, item, ref.value)
+	}
+	return validateFuturesQuoteTarget(input, ref.value)
+}
+
+func validateSpotQuoteTarget(input simmodel.RunRequest, item change, quote marketmodel.Quote) error {
+	if quote.PriceType != marketmodel.PriceTypeSpotQuote || quote.Instrument != cornSpotInstrument {
+		return invalidArgs(nil)
+	}
+	target, ok := existingTargetPrice(input, item)
+	if !ok {
+		return nil
+	}
+	for _, pair := range [][2]string{{target.Instrument, quote.Instrument}, {target.Region, quote.Region}, {target.QuoteBasis, quote.QuoteBasis}} {
+		if pair[0] != "" && pair[0] != pair[1] {
+			return invalidArgs(nil)
+		}
+	}
+	return nil
+}
+
+func validateFuturesQuoteTarget(input simmodel.RunRequest, quote marketmodel.Quote) error {
+	if quote.PriceType != marketmodel.PriceTypeFuturesTrade &&
+		quote.PriceType != marketmodel.PriceTypeFuturesClose &&
+		quote.PriceType != marketmodel.PriceTypeFuturesSettlement {
+		return invalidArgs(nil)
+	}
+	if quote.Instrument != input.InitialState.FuturesContractCode {
+		return invalidArgs(nil)
+	}
+	return nil
+}
+
+func quoteTargetDate(input simmodel.RunRequest, item change) (string, bool) {
+	switch item.Field {
+	case "spot_start", "futures_start":
+		return input.InitialState.StartDate, true
+	}
+	for _, scenario := range input.Scenarios {
+		if scenario.ID != item.ScenarioID {
+			continue
+		}
+		if item.Field == "pricing_futures" {
+			return scenario.PricingDate, true
+		}
+		if item.Field == "future_spot" {
+			return item.Date, true
+		}
+	}
+	return "", false
+}
+
+func existingTargetPrice(input simmodel.RunRequest, item change) (simmodel.PriceInput, bool) {
+	switch item.Field {
+	case "spot_start":
+		return input.InitialState.SpotStart, true
+	case "futures_start":
+		return input.InitialState.FuturesStart, true
+	}
+	for _, scenario := range input.Scenarios {
+		if scenario.ID != item.ScenarioID {
+			continue
+		}
+		if item.Field == "pricing_futures" && scenario.PricingFutures != nil {
+			return *scenario.PricingFutures, true
+		}
+		if item.Field == "future_spot" && scenario.FutureSpotPrices != nil && scenario.FutureSpotPrices[item.Date] != nil {
+			return *scenario.FutureSpotPrices[item.Date], true
+		}
+	}
+	return simmodel.PriceInput{}, false
+}
+
+func replaceStrategy(input *simmodel.RunRequest, item change) error {
+	if item.StrategyID == "" || item.TargetHedgeTons == nil || item.PurchaseBatches == nil || item.Field != "" || item.ScenarioID != "" || item.Date != "" || item.Amount != "" || item.QuoteRef != "" || item.AcceptStaleAsAssumption != nil || item.Scenario != nil || item.Strategy != nil {
+		return invalidArgs(nil)
+	}
+	for i := range input.Strategies {
+		if input.Strategies[i].ID == item.StrategyID {
+			input.Strategies[i].PurchaseBatches = append([]simmodel.PurchaseBatch(nil), item.PurchaseBatches...)
+			input.Strategies[i].TargetHedgeTons = *item.TargetHedgeTons
+			return nil
+		}
+	}
+	return unavailable()
+}
+
+func addScenario(input *simmodel.RunRequest, item change) error {
+	if item.Scenario == nil || item.Field != "" || item.ScenarioID != "" || item.StrategyID != "" || item.Date != "" || item.Amount != "" || item.QuoteRef != "" || item.AcceptStaleAsAssumption != nil || item.PurchaseBatches != nil || item.TargetHedgeTons != nil || item.Strategy != nil {
+		return invalidArgs(nil)
+	}
+	if strings.TrimSpace(item.Scenario.Name) == "" {
+		return invalidArgs(nil)
+	}
+	scenario := simmodel.Scenario{
+		ID:          newAgentScenarioID(input),
+		Name:        item.Scenario.Name,
+		PricingDate: item.Scenario.PricingDate,
+	}
+	if item.Scenario.FutureSpotPrices != nil {
+		scenario.FutureSpotPrices = make(map[string]*simmodel.PriceInput, len(item.Scenario.FutureSpotPrices))
+		for date, price := range item.Scenario.FutureSpotPrices {
+			if price == nil {
+				scenario.FutureSpotPrices[date] = nil
+				continue
+			}
+			normalized, err := normalizeAgentScenarioPrice(*price, date, true)
+			if err != nil {
+				return err
+			}
+			scenario.FutureSpotPrices[date] = &normalized
+		}
+	}
+	if item.Scenario.PricingFutures != nil {
+		normalized, err := normalizeAgentScenarioPrice(*item.Scenario.PricingFutures, item.Scenario.PricingDate, false)
+		if err != nil {
+			return err
+		}
+		scenario.PricingFutures = &normalized
+	}
+	input.Scenarios = append(input.Scenarios, scenario)
+	return nil
+}
+
+func addStrategy(input *simmodel.RunRequest, item change) error {
+	if item.Strategy == nil || item.Field != "" || item.ScenarioID != "" || item.StrategyID != "" || item.Date != "" || item.Amount != "" || item.QuoteRef != "" || item.AcceptStaleAsAssumption != nil || item.PurchaseBatches != nil || item.TargetHedgeTons != nil || item.Scenario != nil {
+		return invalidArgs(nil)
+	}
+	if strings.TrimSpace(item.Strategy.Name) == "" || item.Strategy.PurchaseBatches == nil || item.Strategy.TargetHedgeTons == nil {
+		return invalidArgs(nil)
+	}
+	input.Strategies = append(input.Strategies, simmodel.Strategy{
+		ID:              newAgentStrategyID(input),
+		Name:            item.Strategy.Name,
+		PurchaseBatches: append([]simmodel.PurchaseBatch(nil), item.Strategy.PurchaseBatches...),
+		TargetHedgeTons: *item.Strategy.TargetHedgeTons,
+	})
+	return nil
+}
+
+func newAgentScenarioID(input *simmodel.RunRequest) string {
+	for {
+		id := "agent-scenario-" + newRef()
+		exists := false
+		for _, scenario := range input.Scenarios {
+			if scenario.ID == id {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			return id
+		}
+	}
+}
+
+func newAgentStrategyID(input *simmodel.RunRequest) string {
+	for {
+		id := "agent-strategy-" + newRef()
+		exists := false
+		for _, strategy := range input.Strategies {
+			if strategy.ID == id {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			return id
+		}
+	}
+}
+
+func normalizeAgentScenarioPrice(price simmodel.PriceInput, businessDate string, spot bool) (simmodel.PriceInput, error) {
+	if price.Source == simmodel.SourceProvider || price.DataSourceID != "" || price.ProviderQuoteID != "" ||
+		price.ObservedAt != "" || price.AvailableAt != "" || price.ReceivedAt != "" ||
+		price.Revision != "" || price.MarketStatus != "" {
+		return simmodel.PriceInput{}, invalidArgs(nil)
+	}
+	if !validAgentPriceAmount(price.Amount) {
+		return simmodel.PriceInput{}, invalidArgs(nil)
+	}
+	priceType := simmodel.PriceTypeFuturesReference
+	if spot {
+		priceType = simmodel.PriceTypeSpotReference
+	}
+	return simmodel.PriceInput{
+		Amount:       price.Amount,
+		BusinessDate: businessDate,
+		PriceType:    priceType,
+		Usage:        simmodel.UsageAssumption,
+		Source:       simmodel.SourceAgent,
+	}, nil
+}
+
+func validAgentPriceAmount(value string) bool {
+	if value == "" || strings.HasPrefix(value, "-") {
+		return false
+	}
+	intPart, fracPart, hasDot := strings.Cut(value, ".")
+	if intPart == "" || (hasDot && (fracPart == "" || len(fracPart) > 2)) {
+		return false
+	}
+	if !agentDigitsOnly(intPart) || !agentDigitsOnly(fracPart) {
+		return false
+	}
+	return strings.Trim(intPart, "0") != "" || strings.Trim(fracPart, "0") != ""
+}
+
+func agentDigitsOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func applyInitialPrice(input *simmodel.RunRequest, item change, price simmodel.PriceInput) error {

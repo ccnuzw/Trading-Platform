@@ -135,6 +135,9 @@ export function providerPriceDetail(price: SimulationPrice): string {
   if (price.availableAt) {
     parts.push(`可得 ${price.availableAt}`);
   }
+  if (price.marketStatus) {
+    parts.push(`状态 ${price.marketStatus === "stale" ? "已过期" : "可用"}`);
+  }
   if (price.receivedAt) {
     parts.push(`接收 ${price.receivedAt}`);
   }
@@ -340,6 +343,7 @@ export function quoteToPrice(
     usage,
     source: "provider",
     priceType,
+    marketStatus: quote.status,
   };
   if (dataSourceId) {
     price.dataSourceId = dataSourceId;
