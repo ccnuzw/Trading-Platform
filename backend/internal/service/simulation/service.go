@@ -7,7 +7,7 @@ import (
 )
 
 // currentRuleVersion 是服务端当前执行的规则版本。
-const currentRuleVersion = "corn_basis_sale_v1"
+const currentRuleVersion = "corn_basis_sale_v2"
 
 // 同步接口的规模上限。
 //

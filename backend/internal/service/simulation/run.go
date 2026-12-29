@@ -101,6 +101,18 @@ func prepareRun(req simmodel.RunRequest) (*runPlan, error) {
 		baselineIdx: -1,
 	}
 	plan.request.RuleVersion = ruleVersion
+	if ruleVersion == simmodel.RuleVersionCornBasisSaleV1 {
+		plan.request.InitialState = req.InitialState
+		plan.state = req.InitialState
+	} else {
+		plan.request.InitialState = normalizeInitialState(plan.request.InitialState)
+		plan.state = plan.request.InitialState
+		for index := range plan.request.Scenarios {
+			if plan.request.Scenarios[index].PricingMethod == "" {
+				plan.request.Scenarios[index].PricingMethod = simmodel.PricingMethodCustomerTrade
+			}
+		}
+	}
 	if err := plan.resolveBaseline(); err != nil {
 		return nil, err
 	}
@@ -185,6 +197,10 @@ func dedupeStrategies(strategies []simmodel.Strategy, multiplier int) ([]normali
 	for _, strategy := range strategies {
 		lots := strategy.TargetHedgeTons / multiplier
 		key := actionKey(strategy.PurchaseBatches, lots)
+		if len(strategy.HedgeActions) > 0 {
+			encoded, _ := json.Marshal(strategy.HedgeActions)
+			key += "#actions:" + string(encoded)
+		}
 		if id, ok := representative[key]; ok {
 			aliases[strategy.ID] = id
 			continue

@@ -52,6 +52,9 @@ func resolveRuleVersion(requested string) (string, error) {
 	if requested == "" || requested == currentRuleVersion {
 		return currentRuleVersion, nil
 	}
+	if requested == simmodel.RuleVersionCornBasisSaleV1 {
+		return requested, nil
+	}
 	return "", errcode.ErrSimulationRuleVersionUnsupported.WithMsg(fmt.Sprintf(
 		"规则版本 %s 不可用，当前支持 %s", requested, currentRuleVersion))
 }
@@ -67,7 +70,35 @@ func validateInitialState(state simmodel.InitialState) error {
 	if err := validateStateNumbers(state); err != nil {
 		return err
 	}
+	if err := validateSubstitutePricingRule(state.SubstitutePricingRule); err != nil {
+		return err
+	}
 	return validateStatePrices(state)
+}
+
+// validateSubstitutePricingRule 校验逾期代点价规则；空值表示采用首期默认规则并在规范化时写入快照。
+func validateSubstitutePricingRule(rule simmodel.SubstitutePricingRule) error {
+	if rule.Type == "" {
+		if rule.Description != "" {
+			return badRequest("initial_state.substitute_pricing_rule.type 为空时不能填写 description")
+		}
+		return nil
+	}
+	switch rule.Type {
+	case simmodel.SubstitutePricingDeadlineCloseOrNextTradingDay:
+		if rule.Description != "" {
+			return badRequest("默认代点价规则不需要 description")
+		}
+		return nil
+	case simmodel.SubstitutePricingContractRule:
+		if rule.Description == "" {
+			return badRequest("合同自定义代点价规则必须填写 initial_state.substitute_pricing_rule.description")
+		}
+		return nil
+	default:
+		return badRequest("initial_state.substitute_pricing_rule.type 应为 %s 或 %s",
+			simmodel.SubstitutePricingDeadlineCloseOrNextTradingDay, simmodel.SubstitutePricingContractRule)
+	}
 }
 
 // validatePurchaseCutoff 校验或补齐已采快照截止时点，避免计算依赖运行时日期。
@@ -100,6 +131,9 @@ func shanghaiLocation() *time.Location {
 
 // normalizeInitialState 固定截止时点并返回可写入快照的初始状态。
 func normalizeInitialState(state simmodel.InitialState) simmodel.InitialState {
+	if state.SubstitutePricingRule.Type == "" {
+		state.SubstitutePricingRule.Type = simmodel.SubstitutePricingDeadlineCloseOrNextTradingDay
+	}
 	if state.PurchaseCutoffAt == "" {
 		start, err := time.ParseInLocation(dateLayout, state.StartDate, shanghaiLocation())
 		if err == nil {
@@ -325,13 +359,19 @@ func validTimestamp(s string) bool {
 	return err == nil
 }
 
-// validateScenario 校验情景形状：标识、点价日与逐项价格标签。
+// validateScenario 校验情景形状：标识、点价方式、点价日与逐项价格标签。
+//
+//nolint:nestif // 点价方式决定不同来源类型的合同校验分支，拆分会隐藏这一边界。
 func validateScenario(scenario simmodel.Scenario) error {
 	if scenario.ID == "" {
 		return badRequest("情景 id 不能为空")
 	}
 	if !validDate(scenario.PricingDate) {
 		return badRequest("情景 %s 的 pricing_date 不是合法的 YYYY-MM-DD 日期", scenario.ID)
+	}
+	if scenario.PricingMethod != "" && scenario.PricingMethod != simmodel.PricingMethodCustomerTrade &&
+		scenario.PricingMethod != simmodel.PricingMethodSubstitute {
+		return badRequest("情景 %s 的 pricing_method 应为 customer_trade 或 substitute", scenario.ID)
 	}
 	// 按日期排序后再校验：map 遍历顺序随机，报错信息必须稳定。
 	dates := make([]string, 0, len(scenario.FutureSpotPrices))
@@ -353,13 +393,41 @@ func validateScenario(scenario simmodel.Scenario) error {
 		}
 	}
 	if scenario.PricingFutures == nil {
+		if scenario.PricingDate == "" {
+			return nil
+		}
 		return nil
 	}
 	label := fmt.Sprintf("情景 %s 的 pricing_futures", scenario.ID)
-	return validatePriceInput(*scenario.PricingFutures, label, scenario.PricingDate, false)
+	method := scenario.PricingMethod
+	if method == "" {
+		method = simmodel.PricingMethodCustomerTrade
+	}
+	price := *scenario.PricingFutures
+	if method == simmodel.PricingMethodSubstitute {
+		if price.PriceType != simmodel.PriceTypeFuturesClose {
+			return badRequest("情景 %s 使用代点价时 pricing_futures 必须是 futures_close", scenario.ID)
+		}
+		if price.Source != simmodel.SourceProvider && price.Source != simmodel.SourceExample && price.Source != simmodel.SourceManual && price.Source != simmodel.SourceAgent {
+			return badRequest("情景 %s 的代点价收盘价来源无效", scenario.ID)
+		}
+		if price.Source != simmodel.SourceProvider && price.MarketStatus != "" {
+			return badRequest("%s 的 market_status 仅供应商价格可填写", label)
+		}
+		if price.Source == simmodel.SourceProvider {
+			if err := validateProviderPrice(price, label, false); err != nil {
+				return err
+			}
+		}
+		if price.BusinessDate != "" && (!validDate(price.BusinessDate) || price.BusinessDate != scenario.PricingDate) {
+			return badRequest("%s 的 business_date 应为代点价日 %s", label, scenario.PricingDate)
+		}
+		return nil
+	}
+	return validatePriceInput(price, label, scenario.PricingDate, false)
 }
 
-// validateStrategy 校验方案形状：标识、批次日期与批次数上限。
+// validateStrategy 校验方案形状：标识、采购批次与套保动作节点。
 func validateStrategy(strategy simmodel.Strategy) error {
 	if strategy.ID == "" {
 		return badRequest("方案 id 不能为空")
@@ -371,6 +439,37 @@ func validateStrategy(strategy simmodel.Strategy) error {
 	for index, batch := range strategy.PurchaseBatches {
 		if !validDate(batch.Date) {
 			return badRequest("方案 %s 的 purchase_batches[%d].date 不是合法的 YYYY-MM-DD 日期", strategy.ID, index)
+		}
+	}
+	if len(strategy.HedgeActions) > 0 && strategy.TargetHedgeTons != 0 {
+		return badRequest("方案 %s 不能同时填写 target_hedge_tons 与 hedge_actions", strategy.ID)
+	}
+	for index, action := range strategy.HedgeActions {
+		if index > 0 && (action.Date < strategy.HedgeActions[index-1].Date ||
+			(action.Date == strategy.HedgeActions[index-1].Date && action.Action == simmodel.HedgeActionOpen && strategy.HedgeActions[index-1].Action == simmodel.HedgeActionClose)) {
+			return badRequest("方案 %s 的 hedge_actions 必须按日期与移仓顺序排列", strategy.ID)
+		}
+		if !validDate(action.Date) {
+			return badRequest("方案 %s 的 hedge_actions[%d].date 不是合法的 YYYY-MM-DD 日期", strategy.ID, index)
+		}
+		if action.ContractCode == "" {
+			return badRequest("方案 %s 的 hedge_actions[%d].contract_code 不能为空", strategy.ID, index)
+		}
+		if action.Action != simmodel.HedgeActionOpen && action.Action != simmodel.HedgeActionClose {
+			return badRequest("方案 %s 的 hedge_actions[%d].action 应为 open 或 close", strategy.ID, index)
+		}
+		if action.Direction != simmodel.HedgeDirectionShort {
+			return badRequest("方案 %s 的 hedge_actions[%d].direction 首期仅支持 short", strategy.ID, index)
+		}
+		if action.Lots <= 0 {
+			return badRequest("方案 %s 的 hedge_actions[%d].lots 必须为正整数", strategy.ID, index)
+		}
+		label := fmt.Sprintf("方案 %s 的 hedge_actions[%d].price", strategy.ID, index)
+		if err := validatePriceInput(action.Price, label, action.Date, false); err != nil {
+			return err
+		}
+		if amount, err := parseCents(action.Price.Amount); err != nil || amount <= 0 {
+			return badRequest("%s 的金额必须为正数，最多两位小数", label)
 		}
 	}
 	return nil

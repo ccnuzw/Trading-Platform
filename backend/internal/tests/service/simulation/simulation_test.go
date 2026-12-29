@@ -487,6 +487,38 @@ func TestEvaluate_InvalidMultiplier(t *testing.T) {
 	assertIssue(t, result.Issues, simmodel.ReasonInvalidContractMultiplier, simmodel.FieldContractMultiplier, "")
 }
 
+// TestEvaluate_ExplicitHedgeRollover 核对实际节点开仓、移仓平旧开新与平仓累计损益。
+func TestEvaluate_ExplicitHedgeRollover(t *testing.T) {
+	strategy := simmodel.Strategy{ID: "roll", PurchaseBatches: strategyA().PurchaseBatches, HedgeActions: []simmodel.HedgeAction{
+		{Date: "2027-03-01", ContractCode: "C2705", Action: simmodel.HedgeActionOpen, Direction: simmodel.HedgeDirectionShort, Lots: 350, Price: price("2300.00", "2027-03-01", simmodel.PriceTypeFuturesReference, simmodel.UsageAssumption)},
+		{Date: "2027-03-15", ContractCode: "C2705", Action: simmodel.HedgeActionClose, Direction: simmodel.HedgeDirectionShort, Lots: 350, Price: price("2400.00", "2027-03-15", simmodel.PriceTypeFuturesReference, simmodel.UsageAssumption)},
+		{Date: "2027-03-15", ContractCode: "C2707", Action: simmodel.HedgeActionOpen, Direction: simmodel.HedgeDirectionShort, Lots: 350, Price: price("2410.00", "2027-03-15", simmodel.PriceTypeFuturesReference, simmodel.UsageAssumption)},
+		{Date: "2027-03-30", ContractCode: "C2707", Action: simmodel.HedgeActionClose, Direction: simmodel.HedgeDirectionShort, Lots: 350, Price: price("2450.00", "2027-03-30", simmodel.PriceTypeFuturesReference, simmodel.UsageAssumption)},
+	}}
+	result := simulation.Evaluate(sampleState(), risingScenario(), strategy)
+	if result.Status != simmodel.StatusValid {
+		t.Fatalf("移仓应可计算: %+v", result.Issues)
+	}
+	b := result.Amounts.Model()
+	assertAmount(t, "分段套保损益", b.HedgePnL, "-490000.00") // (2300-2400 + 2410-2450) × 350 × 10
+	if len(b.Hedge.Actions) != 4 || b.Hedge.CoveredTons != 3500 {
+		t.Fatalf("节点结果不完整: %+v", b.Hedge)
+	}
+}
+
+// TestEvaluate_SubstitutePricing 核对逾期代点价采用显式官方收盘价，不读取交易日历或网络。
+func TestEvaluate_SubstitutePricing(t *testing.T) {
+	s := risingScenario()
+	s.PricingMethod = simmodel.PricingMethodSubstitute
+	s.PricingDate = "2027-03-31"
+	s.PricingFutures = &simmodel.PriceInput{Amount: "2460.00", BusinessDate: "2027-03-31", PriceType: simmodel.PriceTypeFuturesClose, Usage: simmodel.UsageAssumption, Source: simmodel.SourceManual}
+	result := simulation.Evaluate(sampleState(), s, strategyA())
+	if result.Status != simmodel.StatusValid {
+		t.Fatalf("代点价应按显式收盘价计算: %+v", result.Issues)
+	}
+	assertAmount(t, "代点销售单价", result.Amounts.Model().SaleUnitPrice, "2490.00")
+}
+
 // assertAmount 断言金额文本。
 func assertAmount(t *testing.T, label, got, want string) {
 	t.Helper()
@@ -579,7 +611,7 @@ func TestService_Run_HandCalculatedSample(t *testing.T) {
 	if result.RunID == "" {
 		t.Fatal("运行结果应带运行标识")
 	}
-	if result.Snapshot.RuleVersion != simmodel.RuleVersionCornBasisSaleV1 {
+	if result.Snapshot.RuleVersion != simmodel.RuleVersionCornBasisSaleV2 {
 		t.Fatalf("快照应记下实际规则版本，实际 %s", result.Snapshot.RuleVersion)
 	}
 	if len(result.Snapshot.Input.Strategies) != 2 || result.Snapshot.Input.Strategies[0].ID != "A" {

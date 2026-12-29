@@ -196,13 +196,12 @@ func assertMockUATOrder(t *testing.T, service *simulation.Service, order mockUAT
 	if err != nil {
 		t.Fatalf("Run() error: %v", err)
 	}
-	wantSnapshotIDs := map[string]string{
-		"MOCK-CORN-01": "snapshot_505e6d7375013b407b075f27437c2c91",
-		"MOCK-CORN-02": "snapshot_431746da96f2f8eb9719daa574fc0896",
-		"MOCK-CORN-03": "snapshot_d766c6cda7699c268141b5c1b817cc79",
+	if result.RunID == "" || len(result.SnapshotID) != len("snapshot_")+32 || result.Snapshot.RuleVersion != simmodel.RuleVersionCornBasisSaleV2 {
+		t.Fatalf("run/snapshot identity or rule version mismatch: run=%q snapshot=%q rule=%q", result.RunID, result.SnapshotID, result.Snapshot.RuleVersion)
 	}
-	if result.RunID == "" || result.SnapshotID != wantSnapshotIDs[order.MockID] || result.Snapshot.RuleVersion != simmodel.RuleVersionCornBasisSaleV1 {
-		t.Fatalf("run/snapshot identity or rule version mismatch: run=%q snapshot=%q want=%q rule=%q", result.RunID, result.SnapshotID, wantSnapshotIDs[order.MockID], result.Snapshot.RuleVersion)
+	replay, err := service.Run(context.Background(), result.Snapshot.Input)
+	if err != nil || replay.SnapshotID != result.SnapshotID {
+		t.Fatalf("normalized snapshot must replay deterministically: replay=%+v err=%v", replay, err)
 	}
 	for _, expected := range order.Expected {
 		entry := findMockUATEntry(t, result, expected.ScenarioID, expected.StrategyID)

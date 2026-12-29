@@ -56,6 +56,10 @@ const (
 	ReasonInvalidContractMultiplier = "invalid_contract_multiplier"
 	// ReasonAmountOutOfRange 表示金额计算超出可表示范围。
 	ReasonAmountOutOfRange = "amount_out_of_range"
+	// ReasonInvalidPricingMethod 表示点价方式与日期/价格不符合合同规则。
+	ReasonInvalidPricingMethod = "invalid_pricing_method"
+	// ReasonInvalidHedgeAction 表示套保节点非法或无法形成可平仓的实际持仓链。
+	ReasonInvalidHedgeAction = "invalid_hedge_action"
 )
 
 // 问题定位用的字段名。字段名写清所属对象，前端可以直接指到表单上的位置。
@@ -82,6 +86,10 @@ const (
 	FieldPurchaseBatches = "strategy.purchase_batches"
 	// FieldTargetHedgeTons 是目标套保吨数。
 	FieldTargetHedgeTons = "strategy.target_hedge_tons"
+	// FieldHedgeActions 是显式套保操作节点。
+	FieldHedgeActions = "strategy.hedge_actions"
+	// FieldSubstitutePricingRule 是逾期代点价规则。
+	FieldSubstitutePricingRule = "initial_state.substitute_pricing_rule"
 )
 
 // Issue 是一条问题明细。
@@ -172,7 +180,7 @@ type Breakdown struct {
 	UncoveredTons int `json:"uncovered_tons"`
 	// PlannedPurchases 按日期列出新增采购的吨数、单价与成本。
 	PlannedPurchases []PlannedPurchase `json:"planned_purchases"`
-	// Hedge 是套保明细，关联合约与参考价格。
+	// Hedge 是套保明细，记录旧版单段套保或显式套保操作节点。
 	Hedge HedgeDetail `json:"hedge"`
 }
 
@@ -190,22 +198,42 @@ type PlannedPurchase struct {
 
 // HedgeDetail 是套保明细。
 type HedgeDetail struct {
-	// ContractCode 是点价与套保共用的期货合约代码。
-	ContractCode string `json:"contract_code"`
+	// ContractCode 是旧版单段套保使用的合约代码；显式节点模式可为空。
+	ContractCode string `json:"contract_code,omitempty"`
 	// ContractMultiplier 是合约乘数，吨/手。
 	ContractMultiplier int `json:"contract_multiplier"`
-	// OpenDate 是开仓业务日期，固定为起点。
-	OpenDate string `json:"open_date"`
-	// CloseDate 是平仓业务日期，等于情景的点价日。
-	CloseDate string `json:"close_date"`
-	// OpenReferencePrice 是开仓参考价，元/吨。
-	OpenReferencePrice string `json:"open_reference_price"`
-	// CloseReferencePrice 是平仓参考价，元/吨。
-	CloseReferencePrice string `json:"close_reference_price"`
-	// Lots 是实际套保手数。
+	// OpenDate 是旧版单段套保的开仓业务日期。
+	OpenDate string `json:"open_date,omitempty"`
+	// CloseDate 是旧版单段套保的平仓业务日期。
+	CloseDate string `json:"close_date,omitempty"`
+	// OpenReferencePrice 是旧版单段套保的开仓价格，元/吨。
+	OpenReferencePrice string `json:"open_reference_price,omitempty"`
+	// CloseReferencePrice 是旧版单段套保的平仓价格，元/吨。
+	CloseReferencePrice string `json:"close_reference_price,omitempty"`
+	// Lots 是旧版单段套保的实际手数；显式节点模式为峰值持仓手数。
 	Lots int `json:"lots"`
-	// CoveredTons 是套保覆盖吨数，等于手数乘合约乘数。
+	// CoveredTons 是最大同时套保覆盖吨数。
 	CoveredTons int `json:"covered_tons"`
+	// Actions 是显式套保节点及逐节点已实现损益；旧版单段套保时省略。
+	Actions []HedgeActionDetail `json:"actions,omitempty"`
+}
+
+// HedgeActionDetail 是一个显式套保操作节点的结果明细。
+type HedgeActionDetail struct {
+	// Date 是操作业务日。
+	Date string `json:"date"`
+	// ContractCode 是该节点操作的期货合约。
+	ContractCode string `json:"contract_code"`
+	// Action 取 open 或 close。
+	Action string `json:"action"`
+	// Direction 首期固定为 short。
+	Direction string `json:"direction"`
+	// Lots 是本节点操作手数。
+	Lots int `json:"lots"`
+	// Price 是本节点成交/假设成交价，元/吨。
+	Price string `json:"price"`
+	// RealizedPnL 是本节点实现的套保损益；开仓节点为 0。
+	RealizedPnL string `json:"realized_pnl"`
 }
 
 // StrategySummary 是一个方案跨情景的汇总。

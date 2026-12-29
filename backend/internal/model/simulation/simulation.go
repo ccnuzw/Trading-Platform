@@ -14,8 +14,10 @@ const (
 	SchemaVersion = 1
 	// CaseTypeCornBasisSale 是首期玉米基差销售案例。
 	CaseTypeCornBasisSale = "corn_basis_sale"
-	// RuleVersionCornBasisSaleV1 是首期玉米基差销售规则版本。
+	// RuleVersionCornBasisSaleV1 是兼容旧快照的玉米基差销售规则版本。
 	RuleVersionCornBasisSaleV1 = "corn_basis_sale_v1"
+	// RuleVersionCornBasisSaleV2 是包含实际点价与显式套保节点的规则版本。
+	RuleVersionCornBasisSaleV2 = "corn_basis_sale_v2"
 )
 
 // 价格类型、用途与来源。
@@ -109,10 +111,28 @@ type InitialState struct {
 	SpotStart PriceInput `json:"spot_start"`
 	// FuturesStart 是起点期货参考价，也是套保开仓价。
 	FuturesStart PriceInput `json:"futures_start"`
-	// FuturesContractCode 是本次运行使用的期货合约代码，点价与套保共用。
+	// FuturesContractCode 是合同指定的点价期货合约代码；无移仓套保时也作为默认套保合约。
 	FuturesContractCode string `json:"futures_contract_code"`
-	// ContractMultiplier 是合约乘数，单位吨/手，正整数。
+	// ContractMultiplier 是玉米期货合约乘数，单位吨/手，正整数。首期移仓只允许同品种、同乘数合约。
 	ContractMultiplier int `json:"contract_multiplier"`
+	// SubstitutePricingRule 是客户逾期未点价时的代点价规则。省略时使用首期默认规则。
+	SubstitutePricingRule SubstitutePricingRule `json:"substitute_pricing_rule,omitempty"`
+}
+
+// 代点价规则类型。
+const (
+	// SubstitutePricingDeadlineCloseOrNextTradingDay 表示截止日官方收盘价；非交易日顺延至下一交易日官方收盘价。
+	SubstitutePricingDeadlineCloseOrNextTradingDay = "deadline_close_or_next_trading_day"
+	// SubstitutePricingContractRule 表示合同另有明确代点价条款，条款文本必须随快照保存。
+	SubstitutePricingContractRule = "contract_rule"
+)
+
+// SubstitutePricingRule 描述客户逾期未点价时采用的可复现代点价规则。
+type SubstitutePricingRule struct {
+	// Type 取 deadline_close_or_next_trading_day 或 contract_rule。
+	Type string `json:"type"`
+	// Description 是合同自定义代点价条款；type=contract_rule 时必填。
+	Description string `json:"description,omitempty"`
 }
 
 // PriceInput 是一项价格及其来源。
@@ -159,17 +179,27 @@ type PriceInput struct {
 	Revision string `json:"revision,omitempty"`
 }
 
-// Scenario 是一组未来价格假设与客户点价日。
+// 点价方式。
+const (
+	// PricingMethodCustomerTrade 表示客户在窗口内正常点价，价格采用对应指令的实际/假设成交价。
+	PricingMethodCustomerTrade = "customer_trade"
+	// PricingMethodSubstitute 表示客户逾期未点价后按合同约定执行代点价。
+	PricingMethodSubstitute = "substitute"
+)
+
+// Scenario 是一组未来价格假设与客户点价事实。
 type Scenario struct {
 	// ID 是情景标识，本次运行内唯一。
 	ID string `json:"id"`
 	// Name 是情景名称。
 	Name string `json:"name"`
-	// PricingDate 是客户点价日，须落在点价窗口内。
+	// PricingMethod 是点价方式；省略时兼容为 customer_trade。
+	PricingMethod string `json:"pricing_method,omitempty"`
+	// PricingDate 是实际发生点价/代点价的业务日。正常点价须在窗口内；代点价不得早于截止日。
 	PricingDate string `json:"pricing_date"`
 	// FutureSpotPrices 按采购日索引的未来采购参考价；值可为 null 表示缺价。
 	FutureSpotPrices map[string]*PriceInput `json:"future_spot_prices,omitempty"`
-	// PricingFutures 是点价日期货参考价；点价日等于起点时改用 initial_state.futures_start。
+	// PricingFutures 是销售定价采用的期货价格。正常点价为实际/假设成交价；默认代点价为官方收盘价。
 	PricingFutures *PriceInput `json:"pricing_futures,omitempty"`
 }
 
@@ -181,8 +211,37 @@ type Strategy struct {
 	Name string `json:"name"`
 	// PurchaseBatches 是固定日期与吨数的采购批次，可为空（待采量为零时）。
 	PurchaseBatches []PurchaseBatch `json:"purchase_batches"`
-	// TargetHedgeTons 是起点目标套保吨数，实际手数按合约乘数向下取整。
-	TargetHedgeTons int `json:"target_hedge_tons"`
+	// TargetHedgeTons 是旧版简化入口：在起点按指定合约建立空头，并在点价日全部平仓。
+	// HedgeActions 非空时必须为 0，避免同一方案存在两套套保语义。
+	TargetHedgeTons int `json:"target_hedge_tons,omitempty"`
+	// HedgeActions 是显式套保操作节点；允许通过“旧合约平仓 + 新合约开仓”表达移仓。
+	HedgeActions []HedgeAction `json:"hedge_actions,omitempty"`
+}
+
+// 套保动作类型与方向。
+const (
+	// HedgeActionOpen 表示开仓。
+	HedgeActionOpen = "open"
+	// HedgeActionClose 表示平仓。
+	HedgeActionClose = "close"
+	// HedgeDirectionShort 表示卖出空头套保。首期只支持销售合同对应的空头套保。
+	HedgeDirectionShort = "short"
+)
+
+// HedgeAction 是一个实际或情景假设的套保操作节点。
+type HedgeAction struct {
+	// Date 是操作业务日，YYYY-MM-DD。
+	Date string `json:"date"`
+	// ContractCode 是该节点操作的期货合约；移仓的新旧合约分别填写各自代码。
+	ContractCode string `json:"contract_code"`
+	// Action 取 open 或 close。
+	Action string `json:"action"`
+	// Direction 首期固定为 short。
+	Direction string `json:"direction"`
+	// Lots 是实际操作手数，正整数。
+	Lots int `json:"lots"`
+	// Price 是该节点的实际成交价或显式情景假设价。
+	Price PriceInput `json:"price"`
 }
 
 // PurchaseBatch 是一个固定日期与吨数的采购批次。
